@@ -7,10 +7,11 @@
 - **GO:** one press starts a build. It lands on the drop after **LENGTH** bars (1, 2, 4, 8 or 16), shaped by **CURVE** (Linear, Exp or S-Curve). **LOOP** keeps building, drop after drop.
 - **TRIGGER:** fire it with the GO button, from automation, from a key or pad (C1 by default, or LEARN any key), or from the first kick on a sidechain after a bar of quiet. **ON BAR** waits for the next bar line.
 - **FALL:** a build in reverse. The impact hits first, then everything falls away, for coming out of a drop.
-- **RISERS:** 16 sounds, up to 3 layers at once. Each layer has its own level and its own start (start, 1/4, 1/2 or 3/4 of the way in).
-- **SWEEPS:** 12 whooshes, up to 3 layers, each with a level and a start. Put one on DROP to fall away after it hits.
+- **RISERS:** 16 sounds, up to 3 layers at once, each with its own level. **ON** switches them all off and back on without losing your layers. **KEY** pitches them to your song: FREE plays them as they are, or pick C to B and every rise starts on that note and climbs in whole octaves.
+- **SWEEPS:** 12 whooshes, up to 3 layers, each with a level. **ON** switches them all off and on. Drag a sweep's bar past the drop to have it fall away after the hit.
+- **THE EVENT WINDOW:** every riser, sweep and drum has its own bar under the curve. Drag a bar to slide it, drag either end to change where it comes in and stops, hold Shift for fine moves, and double-click to fill the whole build. A riser rises over its own bar, so a short one rises faster.
 - **IMPACT + TAIL:** Sub Boom, Crash, Glitch or Big Hit on the drop, and a tail that lets the risers ring on.
-- **DRUM ROLL:** a kick and a snare that speed up with your song, from 1/4 notes to 1/32, and cut clean on the drop. Four sounds each, with level, tone, start and rate. **THE ROLL** sets STEPS or SMOOTH, a pitch rise and a filter that opens.
+- **DRUM ROLL:** a kick and a snare that speed up with your song, from 1/4 notes to 1/32, and cut clean on the drop. Four sounds each, with level, tone and rate, or **SAMPLE** to play your own: press **LOAD** or drop a WAV, AIFF, FLAC, OGG or MP3 on the kick or snare side (up to 4 seconds). It's saved inside your set, and **X** takes it out again. **THE ROLL** sets STEPS or SMOOTH, a pitch rise and a filter that opens.
 - **TRACK MOTION:** your own track rides the build too. **FILTER** (HP, LP or BP), **WASH** (reverb) and **PITCH**.
 - **LFO:** a tempo-synced wobble, 1/4 to 1/32, in Sine, Square or Saw. **DEPTH**, and **GROWS** to make it swell into the drop.
 
@@ -32,7 +33,7 @@ VST3 and standalone on Mac and Windows, Audio Unit on Mac. It's an audio effect 
 - **CINEMATIC:** Trailer Rise, Storm Front, Tension Pull
 - **FALLS:** Drop Out, Slow Fade, Roll Down
 
-Save your own with SAVE, flip between four snapshots A to D, and step back with UNDO and REDO. Presets leave your trigger, input and output alone.
+Save your own with SAVE, flip between four snapshots A to D, and step back with UNDO and REDO. Presets leave your trigger, riser key, input and output alone, and your own kick and snare stay loaded.
 
 ## Building
 
@@ -45,8 +46,8 @@ cmake --build build --config Release
 
 Tests:
 
-- `Elv8DspTests`: the engine. Builds land on the bar at any block size and sample rate, every riser, sweep and impact plays, the drum roll speeds up on the grid and stops dead on the drop, FALL, triggers, the LFO and mono.
-- `Elv8HostTest path/to/ELV8.vst3`: loads the VST3 the way a DAW does, builds at three sample rates with automation, fires it from a MIDI key, plays every preset, saves and reloads, and opens the screen.
+- `Elv8DspTests`: the engine. Builds land on the bar at any block size and sample rate, every riser, sweep and impact plays, the drum roll speeds up on the grid and stops dead on the drop, bars you drag, your own kick and snare, the riser key, risers and sweeps on and off, opening 0.1 sessions, FALL, triggers, the LFO and mono.
+- `Elv8HostTest path/to/ELV8.vst3`: loads the VST3 the way a DAW does, builds at three sample rates with automation, fires it from a MIDI key, plays every preset, saves and reloads (your own kick included), opens a set from ELV8 0.1, and opens the screen.
 - `Elv8UiPreview path/to/ELV8.vst3 [seconds] [width] ["Param Name=0..1" ...] [go=seconds]`: opens the screen with a track playing through it.
 
 Installers are built on GitHub Actions: every push runs the Linux build and tests; press **Run workflow** on the Actions tab for the Mac .pkg and Windows .exe. See INSTALL.md for installing.

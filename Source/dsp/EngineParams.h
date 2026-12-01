@@ -26,16 +26,19 @@ struct EngineParams
 
     std::array<int, kNumLayers> riserType { 1, 2, 0 };     // 0 = off, else sound index + 1
     std::array<float, kNumLayers> riserLvl { 0.8f, 0.55f, 0.6f };
-    std::array<int, kNumLayers> riserStart { 0, 1, 2 };
+    std::array<float, kNumLayers> riserIn { 0.0f, 0.25f, 0.5f }, riserOut { 1.0f, 1.0f, 1.0f };   // 0..1 of the build
     std::array<int, kNumLayers> sweepType { 1, 4, 0 };
     std::array<float, kNumLayers> sweepLvl { 0.7f, 0.55f, 0.6f };
-    std::array<int, kNumLayers> sweepStart { 0, 4, 0 };
+    std::array<float, kNumLayers> sweepIn { 0.0f, 0.0f, 0.0f }, sweepOut { 1.0f, 1.0f, 1.0f };
+    std::array<bool, kNumLayers> sweepDrop { false, true, false };   // plays just after the drop instead
     int impact = 1;               // none, sub boom, crash, glitch, big hit
     float impactLevel = 0.8f;
     int tail = 2;
 
-    struct Drum { bool on = false; int sound = 0; float level = 0.75f, tone = 0.5f; int start = 0, rate = 0; };
-    Drum kick, snare { false, 0, 0.7f, 0.5f, 1, 1 };
+    struct Drum { bool on = false; int sound = 0; float level = 0.75f, tone = 0.5f; float in = 0.0f, out = 1.0f; int rate = 0; };
+    Drum kick, snare { false, 0, 0.7f, 0.5f, 0.25f, 1.0f, 1 };
+    bool risersOn = true, sweepsOn = true;
+    int riserKey = -1;            // -1 free, else 0 C .. 11 B
     int rollCurve = 0;
     float rollPitchSt = 0.0f, rollFilter = 0.4f;
 

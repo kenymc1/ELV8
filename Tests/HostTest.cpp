@@ -110,6 +110,8 @@ static void applyState (juce::AudioPluginInstance& inst, const std::vector<std::
     juce::MemoryBlock s0; inst.getStateInformation (s0);
     auto ws = unwrap (s0);
     if (ws.plugin == nullptr) return;
+    // a set is its parameters and nothing else: no samples of your own unless a test adds them
+    if (auto* smp = ws.plugin->getChildByName ("SAMPLES")) ws.plugin->removeChildElement (smp, true);
     for (auto* e : ws.plugin->getChildIterator())
         if (e->hasTagName ("PARAM"))
             for (const auto& d : elv8::paramDefs())
@@ -324,18 +326,126 @@ int main (int argc, char** argv)
             for (auto* p : params) p->setValueNotifyingHost (p->getDefaultValue());
             pump (100);
 
+            // a set saved with ELV8 0.1: its START choices become where each bar comes in and stops
+            {
+                applyState (*inst, {});
+                juce::MemoryBlock s0; inst->getStateInformation (s0);
+                auto ws = unwrap (s0);
+                if (ws.plugin != nullptr)
+                {
+                    // 0.1 had START and no IN, OUT or AFTER DROP
+                    for (auto* e : ws.plugin->getChildIterator())
+                        if (e->hasTagName ("PARAM"))
+                        {
+                            const auto id = e->getStringAttribute ("id");
+                            if (id.endsWith ("_in") || id.endsWith ("_out") || id.endsWith ("_drop")) e->setAttribute ("id", "gone_" + id);
+                        }
+                    auto old = [&] (const char* id, float v)
+                    { auto* e = ws.plugin->createNewChildElement ("PARAM"); e->setAttribute ("id", id); e->setAttribute ("value", v); };
+                    old ("riser1_start", 2.0f); old ("sweep1_start", 4.0f); old ("snare_start", 1.0f);
+                    auto s1 = rewrap (ws);
+                    inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                    pump (50);
+                }
+                juce::MemoryBlock s2; inst->getStateInformation (s2);
+                auto back = unwrap (s2);
+                auto value = [&] (const char* id)
+                {
+                    if (back.plugin != nullptr)
+                        for (auto* e : back.plugin->getChildIterator())
+                            if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == id) return (float) e->getDoubleAttribute ("value");
+                    return -1.0f;
+                };
+                CHECK (ws.plugin != nullptr && std::abs (value ("riser1_in") - 50.0f) < 0.5f && std::abs (value ("riser1_out") - 100.0f) < 0.5f
+                           && value ("sweep1_drop") > 0.5f && std::abs (value ("snare_in") - 25.0f) < 0.5f,
+                       "a set saved with ELV8 0.1 opens with its START choices as bars (riser 1 from %.0f%% to %.0f%%, sweep 1 after drop %.0f, snare from %.0f%%)",
+                       value ("riser1_in"), value ("riser1_out"), value ("sweep1_drop"), value ("snare_in"));
+                applyState (*inst, {});
+            }
+
+            // your own kick goes inside the set, so it opens with it, and it's what plays in the roll
+            {
+                Head head; inst->setPlayHead (&head);
+                const std::vector<std::pair<std::string, float>> kickOnly {
+                    { "length", 0.0f }, { "riser1_type", 0.0f }, { "riser2_type", 0.0f }, { "riser3_type", 0.0f },
+                    { "sweep1_type", 0.0f }, { "sweep2_type", 0.0f }, { "sweep3_type", 0.0f }, { "impact", 0.0f }, { "tail", 0.0f },
+                    { "kick_on", 1.0f }, { "kick_sound", 4.0f }, { "kick_level", 100.0f }, { "snare_on", 0.0f } };
+                auto build = [&]
+                {
+                    bool ok = true;
+                    const float pk = play (*inst, sr, 512, 4.5, false, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer&)
+                    { if (k == 5) pressGo (go); if (k == 12) releaseGo (go); });
+                    return ok ? pk : -1.0f;
+                };
+                applyState (*inst, kickOnly);
+                const float builtIn = build();   // SAMPLE with nothing loaded falls back to the built-in kick
+
+                juce::MemoryBlock s0; inst->getStateInformation (s0);
+                auto ws = unwrap (s0);
+                juce::String flacText;
+                {
+                    // a very quiet "kick", so it's easy to tell from the built-in one
+                    juce::AudioBuffer<float> kick (1, 22050);
+                    for (int i = 0; i < kick.getNumSamples(); ++i) kick.setSample (0, i, 0.004f * std::sin ((float) i * 0.0114f));
+                    juce::MemoryBlock mb;
+                    juce::FlacAudioFormat flac;
+                    std::unique_ptr<juce::AudioFormatWriter> w (flac.createWriterFor (new juce::MemoryOutputStream (mb, false), 44100.0, 1, 24, {}, 0));
+                    if (w != nullptr) { w->writeFromAudioSampleBuffer (kick, 0, kick.getNumSamples()); w.reset(); }
+                    flacText = mb.toBase64Encoding();
+                }
+                if (ws.plugin != nullptr)
+                {
+                    auto* samples = ws.plugin->createNewChildElement ("SAMPLES");
+                    auto* e = samples->createNewChildElement ("SAMPLE");
+                    e->setAttribute ("slot", "kick"); e->setAttribute ("name", "MyKick.wav"); e->setAttribute ("rate", 44100.0);
+                    e->setAttribute ("flac", flacText);
+                    auto s1 = rewrap (ws);
+                    inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                    pump (50);
+                }
+                const float own = build();
+                juce::MemoryBlock s2; inst->getStateInformation (s2);
+                auto back = unwrap (s2);
+                bool kept = false;
+                if (back.plugin != nullptr)
+                    if (auto* smp = back.plugin->getChildByName ("SAMPLES"))
+                        for (auto* e : smp->getChildIterator())
+                            kept = kept || (e->getStringAttribute ("slot") == "kick" && e->getStringAttribute ("name") == "MyKick.wav"
+                                            && e->getStringAttribute ("flac").length() > 100);
+                CHECK (builtIn > 0.05f && own >= 0.0f && own < 0.02f, "a set with your own kick plays your kick, not the built-in one (peak %.4f vs %.3f)", own, builtIn);
+                CHECK (kept, "saving the set again keeps your kick inside it (%d bytes)", (int) s2.getSize());
+                applyState (*inst, {});
+                // a set without a sample clears it again
+                juce::MemoryBlock s3; inst->getStateInformation (s3);
+                auto cleared = unwrap (s3);
+                CHECK (cleared.plugin != nullptr && cleared.plugin->getChildByName ("SAMPLES") == nullptr, "opening a set without a sample leaves the built-in drums");
+                inst->setPlayHead (nullptr);
+            }
+
+            // RISERS ON and SWEEPS ON off: a build with only risers and sweeps is silent
+            {
+                Head head; inst->setPlayHead (&head);
+                applyState (*inst, { { "length", 0.0f }, { "risers_on", 0.0f }, { "sweeps_on", 0.0f }, { "impact", 0.0f }, { "tail", 0.0f } });
+                bool ok = true;
+                const float pk = play (*inst, sr, 512, 4.5, false, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer&)
+                { if (k == 5) pressGo (go); if (k == 12) releaseGo (go); });
+                CHECK (ok && pk < 1.0e-4f, "with RISERS and SWEEPS off, the build makes no sound of its own (peak %g)", pk);
+                applyState (*inst, {});
+                inst->setPlayHead (nullptr);
+            }
+
             // editor opens, resizes and closes while audio runs
             std::unique_ptr<juce::AudioProcessorEditor> ed (inst->createEditorIfNeeded());
-            CHECK (ed != nullptr && std::abs (ed->getWidth() - 900) <= 2 && std::abs (ed->getHeight() - 853) <= 2, "editor opens at 900 x 853 (%d x %d)",
+            CHECK (ed != nullptr && std::abs (ed->getWidth() - 900) <= 2 && std::abs (ed->getHeight() - 907) <= 2, "editor opens at 900 x 907 (%d x %d)",
                    ed ? ed->getWidth() : 0, ed ? ed->getHeight() : 0);
             if (ed)
             {
                 Head head; inst->setPlayHead (&head);
                 play (*inst, sr, 512, 3.0, true, nullptr, 0.0, &head, [&] (int k, juce::MidiBuffer&)
                 { if (k == 3) pressGo (go); if (k == 8) releaseGo (go); if (k % 4 == 0) pump (10); });
-                ed->setSize (700, 664); pump (200);
-                CHECK (std::abs (ed->getHeight() - 664) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
-                ed->setSize (1500, 1422); pump (200);
+                ed->setSize (700, 706); pump (200);
+                CHECK (std::abs (ed->getHeight() - 706) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
+                ed->setSize (1500, 1512); pump (200);
                 inst->setPlayHead (nullptr);
                 ed.reset();
             }

@@ -1,5 +1,6 @@
 // ELV8 - sound engine tests. Run: ./Elv8DspTests  (exit code 0 = all passed)
 #include "dsp/Engine.h"
+#include <map>
 #include <cstdio>
 #include <random>
 
@@ -304,7 +305,7 @@ int main()
         for (int s = 1; s <= kNumRiserSounds; ++s)
             check (riserNames()[(size_t) s - 1].c_str(), s, [s] (EngineParams& p) { p.riserType = { s, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 }; });
         for (int s = 1; s <= kNumSweepSounds; ++s)
-            check (sweepNames()[(size_t) s - 1].c_str(), s, [s] (EngineParams& p) { p.sweepType = { s, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; p.sweepStart = { 0, 0, 0 }; });
+            check (sweepNames()[(size_t) s - 1].c_str(), s, [s] (EngineParams& p) { p.sweepType = { s, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; p.sweepDrop = { false, false, false }; });
         for (int s = 1; s <= 4; ++s)
         {
             Engine e;
@@ -315,14 +316,14 @@ int main()
         }
         {
             Engine e;
-            auto p = quiet(); p.sweepType = { 4, 0, 0 }; p.sweepStart = { 4, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; p.lengthIndex = 0;
+            auto p = quiet(); p.sweepType = { 4, 0, 0 }; p.sweepDrop = { true, false, false }; p.sweepLvl = { 1.0f, 0, 0 }; p.lengthIndex = 0;
             auto out = render (e, silence, p, Run(), goAt (0, 512));
             CHECK (rms (out, 0, (int) (sr * 1.9)) == 0.0f && rms (out, (int) (sr * 2.05), (int) (sr * 3.5)) > 1.0e-3f,
                    "a sweep set to DROP stays quiet during the build and plays after the drop");
         }
         {
             Engine e;
-            auto p = quiet(); p.riserType = { 1, 0, 0 }; p.riserStart = { 2, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 };
+            auto p = quiet(); p.riserType = { 1, 0, 0 }; p.riserIn = { 0.5f, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 };
             auto out = render (e, silence, p, Run(), goAt (0, 512));
             CHECK (rms (out, 0, (int) (sr * 3.9)) == 0.0f && rms (out, (int) (sr * 5.0), (int) (sr * 7.9)) > 1.0e-3f,
                    "a riser set to start at 1/2 comes in half way through the build");
@@ -340,7 +341,7 @@ int main()
                 Engine e;
                 auto p = quiet();
                 auto& d = k == 0 ? p.kick : p.snare;
-                d.on = true; d.sound = s; d.start = 0; d.level = 1.0f;
+                d.on = true; d.sound = s; d.in = 0.0f; d.level = 1.0f;
                 auto out = render (e, silence, p, Run(), goAt (0, 512));
                 const float level = rms (out, (int) (sr * 1.0), (int) (sr * 7.9));
                 CHECK (allFinite (out) && level > 1.0e-3f && out.getMagnitude (0, out.getNumSamples()) < 4.0f,
@@ -353,7 +354,7 @@ int main()
         for (int rateIndex = 0; rateIndex < 4; ++rateIndex)
         {
             Engine e;
-            auto p = quiet(); p.kick.on = true; p.kick.start = 0; p.kick.rate = rateIndex; p.rollCurve = 0;
+            auto p = quiet(); p.kick.on = true; p.kick.in = 0.0f; p.kick.rate = rateIndex; p.rollCurve = 0;
             Run run; run.block = 32;
             int firstHalf = 0, lastQuarter = 0, offGrid = 0, prev = 0;
             render (e, silence, p, run, [&] (BlockCtx& c)
@@ -378,7 +379,7 @@ int main()
         // SMOOTH still speeds up
         {
             Engine e;
-            auto p = quiet(); p.snare.on = true; p.snare.start = 0; p.snare.rate = 1; p.rollCurve = 1;
+            auto p = quiet(); p.snare.on = true; p.snare.in = 0.0f; p.snare.rate = 1; p.rollCurve = 1;
             int early = 0, late = 0, prev = 0;
             render (e, silence, p, Run(), [&] (BlockCtx& c)
             {
@@ -393,7 +394,7 @@ int main()
         // start fraction: a snare at 1/2 waits for half the build
         {
             Engine e;
-            auto p = quiet(); p.snare.on = true; p.snare.start = 2;
+            auto p = quiet(); p.snare.on = true; p.snare.in = 0.5f;
             int beforeHalf = -1;
             auto out = render (e, silence, p, Run(), [&] (BlockCtx& c)
             {
@@ -407,7 +408,7 @@ int main()
         // FALL: the roll slows down and fades after the impact
         {
             Engine e;
-            auto p = quiet(); p.mode = 1; p.kick.on = true; p.kick.start = 0;
+            auto p = quiet(); p.mode = 1; p.kick.on = true; p.kick.in = 0.0f;
             auto out = render (e, silence, p, Run(), goAt (0, 512));
             CHECK (allFinite (out) && rms (out, 0, (int) (sr * 2.0)) > rms (out, (int) (sr * 6.0), (int) (sr * 7.9)),
                    "in FALL the roll starts busy and thins out");
@@ -456,6 +457,230 @@ int main()
         }
     }
 
+
+    std::printf ("Bars you drag: where each element comes in and stops\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 10.0));
+        silence.clear();   // 4 bars at 120 bpm: the drop at 8 s
+        {
+            Engine e;
+            auto p = quiet(); p.riserType = { 2, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 }; p.riserIn = { 0.0f, 0, 0 }; p.riserOut = { 0.5f, 1, 1 };
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, (int) (sr * 1.0), (int) (sr * 3.8)) > 1.0e-3f && rms (out, (int) (sr * 4.05), out.getNumSamples()) == 0.0f,
+                   "a riser that ends at 1/2 plays the first half and is silent after it");
+            const float justBefore = rms (out, (int) (sr * 3.9), (int) (sr * 3.95)), earlier = rms (out, (int) (sr * 3.6), (int) (sr * 3.7));
+            CHECK (justBefore < earlier, "it fades out into its end instead of clicking off (%.4f, then %.4f)", earlier, justBefore);
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.riserType = { 2, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 }; p.riserIn = { 0.0f, 0, 0 }; p.riserOut = { 0.5f, 1, 1 };
+            Engine e2;
+            auto p2 = p; p2.riserOut = { 1.0f, 1, 1 };
+            auto a = render (e, silence, p, Run(), goAt (0, 512));
+            auto b = render (e2, silence, p2, Run(), goAt (0, 512));
+            CHECK (rms (a, (int) (sr * 3.0), (int) (sr * 3.5)) > 1.5f * rms (b, (int) (sr * 3.0), (int) (sr * 3.5)),
+                   "a shorter riser rises over its own bar: louder by its end than a full-length one at the same point");
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.sweepType = { 1, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; p.sweepDrop = { false, false, false };
+            p.sweepIn = { 0.25f, 0, 0 }; p.sweepOut = { 0.75f, 1, 1 };
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, 0, (int) (sr * 1.95)) == 0.0f && rms (out, (int) (sr * 3.0), (int) (sr * 5.8)) > 1.0e-3f
+                       && rms (out, (int) (sr * 6.05), out.getNumSamples()) == 0.0f,
+                   "a sweep from 1/4 to 3/4 plays only there");
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.kick.on = true; p.kick.level = 1.0f; p.kick.in = 0.25f; p.kick.out = 0.5f;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, 0, (int) (sr * 1.95)) == 0.0f && rms (out, (int) (sr * 2.1), (int) (sr * 3.9)) > 1.0e-3f
+                       && rms (out, (int) (sr * 4.1), out.getNumSamples()) == 0.0f,
+                   "a kick roll from 1/4 to 1/2 comes in on bar 2 and stops dead half way");
+        }
+        {
+            // the roll speeds up over its own bar, so it reaches full speed by its end
+            Engine e;
+            auto p = quiet(); p.snare.on = true; p.snare.in = 0.0f; p.snare.out = 0.5f; p.snare.rate = 0; p.rollCurve = 0;
+            int early = 0, late = 0, prev = 0;
+            render (e, silence, p, Run(), [&] (BlockCtx& c)
+            {
+                goAt (0, 512) (c);
+                const int h = e.snareHits.load();
+                if (c.pos < (int) (sr * 1.0)) early += h - prev; else if (c.pos >= (int) (sr * 3.0) && c.pos < (int) (sr * 4.0)) late += h - prev;
+                prev = h;
+            });
+            CHECK (late > early * 2, "a short snare roll still speeds up into its end (first second %d hits, last second %d)", early, late);
+        }
+    }
+
+    std::printf ("Risers and sweeps on and off\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 9.0));
+        silence.clear();
+        {
+            Engine e;
+            auto p = quiet(); p.riserType = { 1, 2, 3 }; p.risersOn = false;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, 0, out.getNumSamples()) == 0.0f, "RISERS off: no riser plays");
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.sweepType = { 1, 2, 3 }; p.sweepDrop = { false, true, false }; p.sweepsOn = false;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, 0, out.getNumSamples()) == 0.0f, "SWEEPS off: no sweep plays, before or after the drop");
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.riserType = { 1, 0, 0 }; p.sweepType = { 1, 0, 0 }; p.risersOn = false; p.impact = 2;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, (int) (sr * 4.0), (int) (sr * 7.9)) > 1.0e-3f && rms (out, (int) (sr * 8.0), (int) (sr * 8.5)) > 1.0e-3f,
+                   "with only the risers off, the sweeps and the impact still play");
+        }
+        {
+            // switching off mid-build fades out, without a click
+            Engine e;
+            auto p = quiet(); p.riserType = { 2, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 };
+            const int offAt = (int) (sr * 6.0) / 512 * 512;
+            auto out = render (e, silence, p, Run(), [&] (BlockCtx& c) { goAt (0, 512) (c); c.p.risersOn = c.pos < offAt; });
+            float jump = 0.0f;
+            for (int i = offAt; i < offAt + 2048; ++i) jump = std::max (jump, std::abs (out.getSample (0, i) - out.getSample (0, i - 1)));
+            float jumpBefore = 0.0f;
+            for (int i = offAt - 2048; i < offAt; ++i) jumpBefore = std::max (jumpBefore, std::abs (out.getSample (0, i) - out.getSample (0, i - 1)));
+            CHECK (rms (out, offAt + (int) (sr * 0.4), (int) (sr * 7.9)) == 0.0f && jump <= jumpBefore * 1.5f + 1.0e-4f,
+                   "RISERS off in the middle of a build fades them out smoothly (jump %.4f, before %.4f, after %.6f)", jump, jumpBefore, rms (out, offAt + (int) (sr * 0.4), (int) (sr * 7.9)));
+        }
+    }
+
+    std::printf ("Riser key\n");
+    {
+        CHECK (std::abs (keyedHz (110.0, 0) - 130.81) < 0.05, "a riser built on A2 in C starts on C3 (%.2f Hz)", keyedHz (110.0, 0));
+        CHECK (std::abs (keyedHz (35.0, 0) - 32.70) < 0.05, "Sub Rise in C starts on C1 (%.2f Hz)", keyedHz (35.0, 0));
+        CHECK (std::abs (keyedHz (220.0, 9) - 220.0) < 1.0e-6, "a riser already on A stays on A in A");
+        CHECK (std::abs (keyedHz (400.0, 7) - 392.0) < 0.05, "Siren in G starts on G4 (%.2f Hz)", keyedHz (400.0, 7));
+        CHECK (keyedHz (123.0, -1) == 123.0, "FREE leaves every riser at its own pitch");
+        for (int key = 0; key < 12; ++key)
+        {
+            const double hz = keyedHz (110.0, key);
+            const double midi = 69.0 + 12.0 * std::log2 (hz / 440.0);
+            const int pc = ((int) std::lround (midi) % 12 + 12) % 12;
+            if (std::abs (midi - std::round (midi)) > 1.0e-6 || pc != key) CHECK (false, "key %d lands on the wrong note", key);
+        }
+        CHECK (keyedOctaves (3.3, 0) == 3.0 && keyedOctaves (1.6, 4) == 2.0 && keyedOctaves (2.5, -1) == 2.5, "in a key the rise is whole octaves, so it ends in key too");
+
+        // the real thing: Sub Rise's pitch, counted from its zero crossings
+        auto pitchOf = [sr] (int key)
+        {
+            Voice v; v.prepare (sr, 3u);
+            Clock c; c.spq = sr * 0.5;
+            int ups = 0; float last = 0.0f;
+            const int n = (int) (sr * 2.0);
+            for (int i = 0; i < n; ++i)
+            {
+                float l = 0.0f, r = 0.0f;
+                v.riser (5, 0.05f, 1.0f, c, l, r, key);
+                if (i > 0 && last < 0.0f && l >= 0.0f) ++ups;
+                last = l;
+            }
+            return (double) ups / 2.0;
+        };
+        const double inA = pitchOf (9), inF = pitchOf (5), free = pitchOf (-1);
+        CHECK (std::abs (inA - 27.5 * std::pow (2.0, 0.1)) < 1.0, "Sub Rise in A starts on A0 (%.1f Hz)", inA);
+        CHECK (std::abs (inF - 43.65 * std::pow (2.0, 0.1)) < 1.0, "Sub Rise in F starts on F1 (%.1f Hz)", inF);
+        CHECK (std::abs (free - 35.0 * std::pow (2.0, 1.6 * 0.05)) < 1.0, "Sub Rise on FREE is as before (%.1f Hz)", free);
+
+        juce::AudioBuffer<float> silence (2, (int) (sr * 9.0));
+        silence.clear();
+        for (int s = 1; s <= kNumRiserSounds; ++s)
+        {
+            Engine e;
+            auto p = quiet(); p.riserType = { s, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 }; p.riserKey = 3;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            const float level = rms (out, (int) (sr * 4.0), (int) (sr * 8.0));
+            if (! (allFinite (out) && level > 1.0e-4f && out.getMagnitude (0, out.getNumSamples()) < 4.0f))
+                CHECK (false, "%s in D# doesn't play cleanly", riserNames()[(size_t) s - 1].c_str());
+        }
+        CHECK (true, "all 16 risers play in a key and stay in range");
+    }
+
+    std::printf ("Your own kick and snare\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 10.0));
+        silence.clear();
+        const int dropAt = (int) (sr * 8.0);
+        // a "sample": a 44.1 kHz 80 Hz sine burst, to show it's played back at the host's rate
+        DrumSample::Ptr kickSmp (new DrumSample());
+        kickSmp->rate = 44100.0;
+        kickSmp->audio.setSize (1, 8820);
+        for (int i = 0; i < 8820; ++i) kickSmp->audio.setSample (0, i, 0.8f * std::sin (kTwoPi * 80.0f * (float) i / 44100.0f) * std::exp (-(float) i / 3000.0f));
+        DrumSample::Ptr snareSmp (new DrumSample());
+        snareSmp->rate = 48000.0;
+        snareSmp->audio.setSize (2, 4800);
+        for (int i = 0; i < 4800; ++i) { snareSmp->audio.setSample (0, i, 0.5f * std::sin ((float) i * 0.37f)); snareSmp->audio.setSample (1, i, 0.5f * std::sin ((float) i * 0.41f)); }
+
+        auto renderDrum = [&] (int which, int sound, const DrumSample* smp, float tone = 0.5f)
+        {
+            Engine e;
+            auto p = quiet();
+            auto& d = which == 0 ? p.kick : p.snare;
+            d.on = true; d.sound = sound; d.in = 0.0f; d.level = 1.0f; d.tone = tone;
+            e.setSamples (which == 0 ? smp : nullptr, which == 1 ? smp : nullptr);
+            return render (e, silence, p, Run(), goAt (0, 512));
+        };
+        const auto withKick = renderDrum (0, 4, kickSmp.get());
+        const auto builtIn = renderDrum (0, 0, nullptr);
+        CHECK (allFinite (withKick) && rms (withKick, (int) (sr * 0.5), dropAt) > 1.0e-3f && maxDiff (withKick, builtIn) > 0.05f,
+               "a loaded kick plays in the roll instead of the built-in one");
+        CHECK (rms (withKick, dropAt + (int) (sr * 0.05), withKick.getNumSamples()) == 0.0f, "your kick stops dead on the drop too");
+        {
+            // the first hit is the sample itself, resampled from 44.1 to 48 kHz: 80 Hz stays 80 Hz
+            int ups = 0;
+            const int hitEnd = (int) (sr * 0.1);
+            for (int i = 1; i < hitEnd; ++i) if (withKick.getSample (0, i - 1) < 0.0f && withKick.getSample (0, i) >= 0.0f) ++ups;
+            CHECK (std::abs (ups - 8) <= 1, "your kick plays at its own pitch at any sample rate (%d cycles in 0.1 s, 8 expected)", ups);
+        }
+        const auto withSnare = renderDrum (1, 4, snareSmp.get());
+        CHECK (allFinite (withSnare) && rms (withSnare, (int) (sr * 2.5), dropAt) > 1.0e-3f && maxDiff (withSnare, renderDrum (1, 0, nullptr)) > 0.05f,
+               "a loaded stereo snare plays in the roll");
+        CHECK (maxDiff (renderDrum (0, 4, nullptr), builtIn) == 0.0f, "SAMPLE with nothing loaded plays the built-in PUNCH, so it's never silent");
+        const auto dark = renderDrum (1, 4, snareSmp.get(), 0.0f), bright = renderDrum (1, 4, snareSmp.get(), 1.0f);
+        CHECK (allFinite (dark) && allFinite (bright) && rms (dark, (int) (sr * 2.5), dropAt) < rms (withSnare, (int) (sr * 2.5), dropAt)
+                   && bright.getMagnitude (0, bright.getNumSamples()) <= 1.25f,
+               "TONE darkens your sample to the left and drives it to the right, without going over the top (dark %.4f, plain %.4f, bright peak %.3f)",
+               rms (dark, (int) (sr * 2.5), dropAt), rms (withSnare, (int) (sr * 2.5), dropAt), bright.getMagnitude (0, bright.getNumSamples()));
+        {
+            // a 1/32 roll restarts the sample every hit: the change-over is a short fade, never a jump
+            Engine e;
+            auto p = quiet(); p.snare.on = true; p.snare.sound = 4; p.snare.in = 0.0f; p.snare.rate = 1; p.snare.level = 1.0f;
+            DrumSample::Ptr dc (new DrumSample()); dc->rate = sr; dc->audio.setSize (1, 48000);
+            for (int i = 0; i < 48000; ++i) dc->audio.setSample (0, i, 0.5f + 0.01f * std::sin ((float) i * 0.01f));
+            for (int i = 0; i < 64; ++i) dc->audio.setSample (0, i, 0.5f * (float) i / 64.0f);   // its own short fade-in
+            e.setSamples (nullptr, dc.get());
+            p.rollFilter = 0.0f;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            float jump = 0.0f;
+            for (int i = (int) (sr * 6.0); i < (int) (sr * 7.9); ++i) jump = std::max (jump, std::abs (out.getSample (0, i) - out.getSample (0, i - 1)));
+            CHECK (jump < 0.15f, "fast rolls of your sample change over without clicks (largest step %.3f)", jump);
+        }
+    }
+
+    std::printf ("Opening sessions and presets from ELV8 0.1\n");
+    {
+        auto run = [] (std::map<std::string, float> m)
+        {
+            translateLegacyStarts ([&m] (const std::string& id, float& out) { auto it = m.find (id); if (it == m.end()) return false; out = it->second; return true; },
+                                   [&m] (const std::string& id, float v) { m[id] = v; });
+            return m;
+        };
+        auto m = run ({ { "riser1_start", 2 }, { "sweep2_start", 4 }, { "sweep1_start", 1 }, { "kick_start", 3 }, { "snare_start", 0 } });
+        CHECK (m["riser1_in"] == 50.0f && m["riser1_out"] == 100.0f, "a riser that started at 1/2 now comes in at 50%% and runs to the drop");
+        CHECK (m["sweep2_drop"] == 1.0f && m["sweep1_drop"] == 0.0f && m["sweep1_in"] == 25.0f, "a DROP sweep plays after the drop, a 1/4 sweep comes in at 25%%");
+        CHECK (m["kick_in"] == 75.0f && m["snare_in"] == 0.0f && m["kick_out"] == 100.0f, "the drum roll starts move over too");
+        auto f = run ({ { "mode", 1 }, { "riser2_start", 1 } });
+        CHECK (f["riser2_in"] == 0.0f && f["riser2_out"] == 75.0f, "a FALL sounds the same as it did: a 1/4 layer falls from the start to 3/4");
+        auto keep = run ({ { "riser1_start", 2 }, { "riser1_in", 10 } });
+        CHECK (keep["riser1_in"] == 10.0f, "a session that already has IN and OUT is left alone");
+    }
     std::printf ("\n%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

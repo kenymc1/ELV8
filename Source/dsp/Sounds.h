@@ -2,6 +2,7 @@
 // ELV8 - the built-in sounds: 16 risers, 12 sweeps and the impacts on the drop. All made from oscillators,
 // noise and filters as they play, so nothing is loaded from disk.
 #include "Common.h"
+#include "DrumSample.h"
 #include "../ParamDefs.h"
 
 namespace elv8
@@ -19,6 +20,18 @@ struct Metal
     }
     void reset() { for (auto& o : osc) o.phase = 0.0; }
 };
+
+/** baseHz moved to the nearest note of the song's key (0 C .. 11 B), so a tonal riser starts in key. key < 0 leaves it alone. */
+inline double keyedHz (double baseHz, int key) noexcept
+{
+    if (key < 0) return baseHz;
+    const double midi = 69.0 + 12.0 * std::log2 (baseHz / 440.0);
+    double d = std::fmod ((double) key - midi, 12.0);
+    d -= 12.0 * std::floor ((d + 6.0) / 12.0);          // the nearest one, up to 6 semitones either way
+    return baseHz * std::pow (2.0, d / 12.0);
+}
+/** In a key, a riser climbs whole octaves so it lands on the key's note too. */
+inline double keyedOctaves (double octaves, int key) noexcept { return key < 0 ? octaves : std::max (1.0, std::round (octaves)); }
 
 /** Tempo for rolls and steps: quarter notes since the layer came in, and samples per quarter note. */
 struct Clock
@@ -97,8 +110,9 @@ struct Voice
     }
 
     // ======================================================================== risers
-    /** One riser sample. p: how far the build is (0..1). Adds to l and r. */
-    void riser (int sound, float p, float amp, const Clock& c, float& l, float& r) noexcept
+    /** One riser sample. p: how far the build is (0..1). key: the song's key (0 C .. 11 B), or -1 for each sound's own pitch.
+        Adds to l and r. */
+    void riser (int sound, float p, float amp, const Clock& c, float& l, float& r, int key = -1) noexcept
     {
         const bool up = tick (sound);
         p = clamp01 (p);
@@ -115,7 +129,7 @@ struct Voice
             }
             case 1:   // Synth Saw: three detuned saws climbing three octaves
             {
-                const double f = 110.0 * std::pow (2.0, 3.3 * p);
+                const double f = keyedHz (110.0, key) * std::pow (2.0, keyedOctaves (3.3, key) * p);
                 if (up) f1.set (sr, std::min (18000.0, f * 6.0), 0.9);
                 const double det = 1.0 + 0.007 * (0.5 + p);
                 const float s0 = saws[0].next (f / det, sr), s1 = saws[1].next (f, sr), s2 = saws[2].next (f * det, sr);
@@ -126,7 +140,7 @@ struct Voice
             }
             case 2:   // Tonal Swell: a soft chord swelling up an octave
             {
-                const double f = 220.0 * std::pow (2.0, (double) p);
+                const double f = keyedHz (220.0, key) * std::pow (2.0, (double) p);
                 const float s = sine (0, f) + 0.5f * sine (1, f * 2.0) + 0.35f * sine (2, f * 1.5) + 0.2f * sine (3, f * 3.0);
                 const float s2 = sine (4, f * 1.003) + 0.5f * sine (5, f * 2.004);
                 const float a = std::pow (p, 1.5f) * 0.22f;
@@ -155,13 +169,13 @@ struct Voice
             }
             case 5:   // Sub Rise: a deep sine climbing out of the floor
             {
-                const float s = std::tanh (1.3f * sine (0, 35.0 * std::pow (2.0, 1.6 * p)));
+                const float s = std::tanh (1.3f * sine (0, keyedHz (35.0, key) * std::pow (2.0, keyedOctaves (1.6, key) * p)));
                 ol = orr = s * p * 0.5f;
                 break;
             }
             case 6:   // Pitch Rise: one bright voice sliding up with a little vibrato
             {
-                const double f = 220.0 * std::pow (2.0, 2.5 * p) * (1.0 + 0.006 * std::sin (kTwoPi * (float) ph[7]));
+                const double f = keyedHz (220.0, key) * std::pow (2.0, keyedOctaves (2.5, key) * p) * (1.0 + 0.006 * std::sin (kTwoPi * (float) ph[7]));
                 ph[7] += 5.5 / sr; ph[7] -= std::floor (ph[7]);
                 if (up) f1.set (sr, std::min (16000.0, f * 5.0), 1.0);
                 const float s = saws[0].next (f, sr);
@@ -171,7 +185,7 @@ struct Voice
             }
             case 7:   // Choir Air: a breathy "aah" that opens up
             {
-                const double f = 110.0 * std::pow (2.0, (double) p);
+                const double f = keyedHz (110.0, key) * std::pow (2.0, (double) p);
                 const double shift = std::pow (2.0, 0.5 * p);
                 if (up) { f1.set (sr, 700.0 * shift, 5.0); f2.set (sr, 1150.0 * shift, 6.0); f3.set (sr, 2600.0 * shift, 7.0); }
                 const float src0 = saws[0].next (f, sr) + 0.35f * rnd.nextBipolar();
@@ -189,7 +203,7 @@ struct Voice
                 {
                     float oct = std::fmod ((float) k + pos, 6.0f);
                     const float w = 0.5f - 0.5f * std::cos (kTwoPi * oct / 6.0f);
-                    s += w * sine (k, 40.0 * std::pow (2.0, (double) oct));
+                    s += w * sine (k, keyedHz (40.0, key) * std::pow (2.0, (double) oct));
                 }
                 ol = orr = s * (0.2f + 0.8f * std::sqrt (p)) * 0.16f;
                 break;
@@ -215,14 +229,14 @@ struct Voice
             case 11:  // Siren: a wailing tone, faster and higher as it rises
             {
                 ph[7] += (2.0 + 10.0 * p) / sr; ph[7] -= std::floor (ph[7]);
-                const double f = 400.0 * std::pow (2.0, (double) p) * (1.0 + 0.15 * std::sin (kTwoPi * (float) ph[7]));
+                const double f = keyedHz (400.0, key) * std::pow (2.0, (double) p) * (1.0 + 0.15 * std::sin (kTwoPi * (float) ph[7]));
                 const float s = sine (0, f);
                 ol = orr = s * p * 0.32f;
                 break;
             }
             case 12:  // Supersaw: seven saws, wider and brighter as it climbs
             {
-                const double f = 110.0 * std::pow (2.0, 2.0 * p);
+                const double f = keyedHz (110.0, key) * std::pow (2.0, 2.0 * p);
                 const double spread = 0.01 + 0.02 * p;
                 if (up) f1.set (sr, std::min (18000.0, f * (1.0 + 12.0 * p)), 0.8);
                 float sl = 0.0f, sr2 = 0.0f;
@@ -254,8 +268,19 @@ struct Voice
                 if (step != lastHit)
                 {
                     lastHit = step;
-                    const float semi = std::floor ((rnd.nextBipolar() * 0.5f + 0.5f) * 13.0f) + 24.0f * p;
-                    stepHz = 220.0f * std::pow (2.0f, semi / 12.0f);
+                    if (key < 0)
+                    {
+                        const float semi = std::floor ((rnd.nextBipolar() * 0.5f + 0.5f) * 13.0f) + 24.0f * p;
+                        stepHz = 220.0f * std::pow (2.0f, semi / 12.0f);
+                    }
+                    else
+                    {
+                        // in a key: the key's note, its fifth and their octaves, stepping up an octave at a time
+                        static const float notes[] = { 0.0f, 7.0f, 12.0f, 19.0f, 24.0f };
+                        const int pickN = std::min (4, (int) ((rnd.nextBipolar() * 0.5f + 0.5f) * 5.0f));
+                        const float semi = notes[pickN] + 12.0f * std::floor (2.0f * p);
+                        stepHz = (float) keyedHz (220.0, key) * std::pow (2.0f, semi / 12.0f);
+                    }
                 }
                 const bool gate = pos - (double) step < 0.7;
                 const float s = sq.next (stepHz, sr) * (gate ? 1.0f : 0.0f);
@@ -402,9 +427,19 @@ struct DrumVoice
     double nextBeat = 0.0, lastBeat = -1.0, t = 1.0e9, ph = 0.0;
     float decayScale = 1.0f, vel = 1.0f, pitchMul = 1.0f, bright = 1.0f;
     int hits = 0;
+    // your own sample: where the hit playing now is, and the one before it fading out so a fast roll never clicks
+    static constexpr double kChokeSeconds = 0.004;
+    double spos = -1.0, fpos = -1.0;
+    float fvel = 0.0f, fadeLeft = 0.0f, fadeLen = 1.0f;
+    OnePoleLP sampleLp;
 
-    void prepare (double rate, uint32_t seed) { sr = rate; rnd.state = 0x7f4a7c15u ^ seed; rnd2.state = 0x94d049bbu ^ seed; reset(); }
-    void reset() { f1.reset(); lp.reset(); started = false; lastBeat = -1.0; t = 1.0e9; ph = 0.0; }
+    void prepare (double rate, uint32_t seed)
+    {
+        sr = rate; rnd.state = 0x7f4a7c15u ^ seed; rnd2.state = 0x94d049bbu ^ seed;
+        fadeLen = (float) std::max (1.0, kChokeSeconds * sr);
+        reset();
+    }
+    void reset() { f1.reset(); lp.reset(); sampleLp.reset(); started = false; lastBeat = -1.0; t = 1.0e9; ph = 0.0; spos = fpos = -1.0; fadeLeft = 0.0f; }
     void stop() { started = false; lastBeat = -1.0; }
 
     /** How many hits per quarter note at u (0..1 through the roll). STEPS doubles in time with the track. */
@@ -418,10 +453,13 @@ struct DrumVoice
     }
 
     /** beat: quarter notes since this drum came in. u: 0..1 through its roll (sets speed and level).
-        allowHits false lets the last hit ring out without new ones. */
+        allowHits false lets the last hit ring out without new ones. sound 4 plays smp, your own sample
+        (the first built-in sound if none is loaded). */
     void process (bool kick, int sound, float tone, double beat, float u, int rateIndex, bool smooth, float pitchSt,
-                  bool allowHits, const Clock& c, float& l, float& r) noexcept
+                  bool allowHits, const Clock& c, float& l, float& r, const DrumSample* smp = nullptr) noexcept
     {
+        const bool useSample = sound >= 4 && smp != nullptr && smp->length() > 0;
+        if (sound >= 4 && ! useSample) sound = 0;
         if (beat < lastBeat - 1.0e-9) started = false;   // a LOOP started the roll again
         lastBeat = beat;
         if (allowHits)
@@ -431,6 +469,13 @@ struct DrumVoice
             {
                 const double rate = rateAt (rateIndex, smooth, u);
                 t = 0.0; ph = 0.0; ++hits;
+                if (useSample)
+                {
+                    if (spos >= 0.0) { fpos = spos; fvel = vel; fadeLeft = fadeLen; }   // choke the last hit quickly
+                    spos = 0.0;
+                    // TONE on a sample: darker to the left, more bite to the right, untouched in the middle
+                    sampleLp.setCutoff (sr, tone < 0.5f ? 20000.0 * std::pow (300.0 / 20000.0, (double) (0.5f - tone) * 2.0) : 20000.0);
+                }
                 vel = 0.35f + 0.65f * std::pow (clamp01 (u), 0.8f);
                 const double interval = c.spq / rate / sr;
                 decayScale = (float) std::clamp (interval / 0.3, 0.2, 1.0);
@@ -449,6 +494,7 @@ struct DrumVoice
                 nextBeat = smooth ? nextBeat + 1.0 / rate : (std::floor (beat * rate + 1.0e-6) + 1.0) / rate;
             }
         }
+        if (useSample) { playSample (*smp, tone, l, r); return; }
         if (t > 2.0) return;
         const float tt = (float) t;
         const float ds = decayScale;
@@ -508,6 +554,39 @@ struct DrumVoice
             }
         }
         l += vel * ol; r += vel * orr;
+        t += 1.0 / sr;
+    }
+
+    void playSample (const DrumSample& smp, float tone, float& l, float& r) noexcept
+    {
+        if (spos < 0.0 && fpos < 0.0) return;
+        const double step = smp.rate / sr * (double) pitchMul;
+        float ol = 0.0f, orr = 0.0f;
+        if (spos >= 0.0)
+        {
+            smp.read (spos, ol, orr);
+            ol *= vel; orr *= vel;
+            spos += step;
+            if (spos >= (double) smp.length()) spos = -1.0;
+        }
+        if (fpos >= 0.0 && fadeLeft > 0.0f)
+        {
+            float a = 0.0f, b = 0.0f;
+            smp.read (fpos, a, b);
+            const float g = fvel * fadeLeft / fadeLen;
+            ol += g * a; orr += g * b;
+            fpos += step;
+            fadeLeft -= 1.0f;
+            if (fadeLeft <= 0.0f || fpos >= (double) smp.length()) fpos = -1.0;
+        }
+        if (tone < 0.499f) { ol = sampleLp.process (ol, 0); orr = sampleLp.process (orr, 1); }
+        else if (tone > 0.501f)
+        {
+            const float drive = 1.0f + 12.0f * (tone - 0.5f);
+            const float norm = 1.0f / std::tanh (drive);
+            ol = std::tanh (drive * ol) * norm; orr = std::tanh (drive * orr) * norm;
+        }
+        l += ol; r += orr;
         t += 1.0 / sr;
     }
 };

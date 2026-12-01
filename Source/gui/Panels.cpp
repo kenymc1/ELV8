@@ -7,12 +7,6 @@ juce::String noteName (int n) { return juce::MidiMessage::getMidiNoteName (juce:
 
 namespace
 {
-juce::String startText (int i, bool upper = true)
-{
-    static const char* t[] = { "Start", "1/4", "1/2", "3/4", "Drop" };
-    const juce::String s (t[juce::jlimit (0, 4, i)]);
-    return upper ? s.toUpperCase() : s;
-}
 void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, bool blue, bool on = true)
 {
     if (on) { g.setGradientFill (blue ? col::blueGrad (r) : col::orange (r)); g.fillRoundedRectangle (r, 3.5f); }
@@ -169,21 +163,41 @@ void TriggerStrip::paint (juce::Graphics& g)
 }
 
 // ============================================================================ LayerRow
+juce::String barsText (Elv8AudioProcessor& p, int element)
+{
+    if (element >= 3 && element < 6 && p.getPlain ("mode") < 0.5f && p.getPlain (sweepDrop (element - 3)) > 0.5f) return "AFTER DROP";
+    const int bars = lengthBars ((int) std::lround (p.getPlain ("length")));
+    auto at = [bars] (float pct)
+    {
+        if (pct >= 99.9f) return juce::String ("DROP");
+        const float b = 1.0f + pct * 0.01f * (float) bars;
+        if (std::abs (b - std::round (b)) < 0.01f) return juce::String (juce::roundToInt (b));
+        return juce::String (b, 2).trimCharactersAtEnd ("0");
+    };
+    const float in = p.getPlain (elementIn (element)), out = std::max (in, p.getPlain (elementOut (element)));
+    return "BAR " + at (in) + juce::String (juce::CharPointer_UTF8 (" \xe2\x86\x92 ")) + at (out);
+}
+
 LayerRow::LayerRow (Elv8AudioProcessor& p, bool sw, int i)
-    : type (p.apvts, sw ? sweepType (i) : riserType (i)), start (p.apvts, sw ? sweepStart (i) : riserStart (i)),
-      level (p.apvts, sw ? sweepLevel (i) : riserLevel (i)), sweep (sw), index (i)
+    : type (p.apvts, sw ? sweepType (i) : riserType (i)),
+      level (p.apvts, sw ? sweepLevel (i) : riserLevel (i)), sweep (sw), index (i), proc (p)
 {
     type.plain = true; type.big = true; type.fontSize = 11.0f;
-    start.fontSize = 8.5f; start.big = true;
-    start.format = [] (int k) { return startText (k); };
     if (sweep) level.setBlue();
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &type, &start, &level }) addAndMakeVisible (c);
+    setTooltip ("WHERE IT PLAYS: drag this layer's bar in the event window above to move it, or drag its ends to change where it comes in and stops.");
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &type, &level }) addAndMakeVisible (c);
+    update();
+}
+
+void LayerRow::update()
+{
+    const auto t = barsText (proc, (sweep ? 3 : 0) + index);
+    if (t != range) { range = t; repaint (176, 0, getWidth() - 176, 22); }
 }
 
 void LayerRow::resized()
 {
     type.setBounds (30, 3, 150, 20);
-    start.setBounds (222, 3, 58, 20);
     level.setBounds (30, 23, 248, 12);
 }
 
@@ -196,13 +210,13 @@ void LayerRow::paint (juce::Graphics& g)
     g.setColour (selected ? accent : col::edge);
     g.drawRoundedRectangle (r, 6.0f, selected ? 1.4f : 1.0f);
     numberBadge (g, { 7.0f, 5.0f, 16.0f, 16.0f }, index + 1, sweep, type.value() > 0);
-    smallLabel (g, 218.0f, 9.0f, "START", 1);
+    if (type.value() > 0) text (g, 278.0f, 8.0f, range, col::label, 7.5f, W::bold, 1, 0.8f);
     text (g, 7.0f, 25.0f, "LVL", col::faint, 6.5f, W::bold, -1, 1.0f);
 }
 
 // ============================================================================ LayerPanel
 LayerPanel::LayerPanel (Elv8AudioProcessor& p, bool sw)
-    : proc (p), sweep (sw),
+    : proc (p), sweep (sw), on (p.apvts, sw ? "sweeps_on" : "risers_on", "ON"),
       lock ([&p, sw] { return p.isLocked (sw ? 2 : 1); }, [&p, sw] (bool b) { p.setLocked (sw ? 2 : 1, b); })
 {
     for (int i = 0; i < kNumLayers; ++i)
@@ -237,6 +251,11 @@ LayerPanel::LayerPanel (Elv8AudioProcessor& p, bool sw)
             });
         };
         addAndMakeVisible (more);
+        key = std::make_unique<ChoiceBox> (p.apvts, "riser_key");
+        key->format = [] (int k) { return k == 0 ? juce::String ("FREE") : juce::String (keyNames()[(size_t) juce::jlimit (0, 12, k)]); };
+        key->fontSize = 8.5f; key->big = true;
+        key->setTooltip (def ("riser_key").tip);
+        addAndMakeVisible (*key);
     }
     else
     {
@@ -248,6 +267,10 @@ LayerPanel::LayerPanel (Elv8AudioProcessor& p, bool sw)
         addAndMakeVisible (*impact);
         addAndMakeVisible (*tail);
     }
+    on.getProperties().set ("fontSize", 8.5f);
+    on.setTooltip (def (sweep ? "sweeps_on" : "risers_on").tip);
+    if (sweep) makeBlue (on);
+    addAndMakeVisible (on);
     addAndMakeVisible (lock);
     select (0);
 }
@@ -264,6 +287,8 @@ void LayerPanel::resized()
 {
     for (int i = 0; i < kNumLayers; ++i) rows[(size_t) i]->setBounds (14, 46 + i * 42, 284, 38);
     lock.setBounds (288, 12, 14, 16);
+    on.setBounds (238, 10, 42, 18);
+    if (key != nullptr) key->setBounds (180, 10, 52, 18);
     if (! sweep)
     {
         // two rows of chips, sized to their names
@@ -286,6 +311,7 @@ void LayerPanel::resized()
 
 void LayerPanel::update()
 {
+    for (auto& r : rows) r->update();
     if (sweep) return;
     const int t = rows[(size_t) selected]->type.value();
     if (t == shownType) return;
@@ -299,13 +325,17 @@ void LayerPanel::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat();
     drawPanel (g, r, true, sweep);
     panelTitle (g, 14.0f, 14.0f, sweep ? "SWEEPS" : "RISERS", sweep ? "whooshes and air, stack up to 3" : "built in, locked to tempo, stack up to 3", sweep ? -1 : 1);
-    const juce::String pill = sweep ? "12 SOUNDS" : "16 SOUNDS";
-    const auto f = LnF::inter (W::bold, 7.0f, 1.4f);
-    const float pw = juce::GlyphArrangement::getStringWidth (f, pill) + 16.0f;
-    const juce::Rectangle<float> pr (280.0f - pw, 12.0f, pw, 15.0f);
-    g.setColour ((sweep ? col::blue : col::lo).withAlpha (0.22f));
-    g.fillRoundedRectangle (pr, 7.5f);
-    text (g, pr.getCentreX(), pr.getY() + 3.5f, pill, sweep ? col::blueHi : col::acc, 7.0f, W::bold, 0, 1.4f);
+    if (sweep)
+    {
+        const juce::String pill = "12 SOUNDS";
+        const auto f = LnF::inter (W::bold, 7.0f, 1.4f);
+        const float pw = juce::GlyphArrangement::getStringWidth (f, pill) + 16.0f;
+        const juce::Rectangle<float> pr (232.0f - pw, 12.0f, pw, 15.0f);
+        g.setColour (col::blue.withAlpha (0.22f));
+        g.fillRoundedRectangle (pr, 7.5f);
+        text (g, pr.getCentreX(), pr.getY() + 3.5f, pill, col::blueHi, 7.0f, W::bold, 0, 1.4f);
+    }
+    else smallLabel (g, 176.0f, 15.0f, "KEY", 1);
     if (! sweep) smallLabel (g, 14.0f, 172.0f, "LIBRARY");
     else
     {
@@ -406,15 +436,19 @@ void MotionPanel::paint (juce::Graphics& g)
 DrumsPanel::Strip::Strip (Elv8AudioProcessor& p, const std::string& n)
     : name (n), on (p.apvts, n + "_on", n == "kick" ? "KICK" : "SNARE"), sound (p.apvts, n + "_sound"),
       level (p.apvts, n + "_level", "LVL"), tone (p.apvts, n + "_tone", "TONE"),
-      start (p.apvts, n + "_start"), rate (p.apvts, n + "_rate")
+      rate (p.apvts, n + "_rate")
 {
     on.getProperties().set ("fontSize", 10.0f);
-    sound.setFontSize (8.5f);
+    sound.setFontSize (8.0f);
     sound.gap = 3;
     for (auto* k : { &level, &tone }) { k->titleSize = 7.0f; k->valueSize = 8.0f; k->titleH = 11; k->valueH = 12; }
-    start.format = [] (int k) { return startText (k); };
-    start.fontSize = 8.5f; start.big = true;
     rate.fontSize = 8.5f; rate.big = true;
+    const juce::String drum = n == "kick" ? "kick" : "snare";
+    load.setTooltip ("LOAD: pick your own " + drum + " sample (WAV, AIFF or FLAC), or drag one onto this side of the panel. "
+                     "It's saved inside your set. SAMPLE plays it; the four built-in sounds are still there.");
+    styleChip (load, 8.5f);
+    clear.setTooltip ("Remove your " + drum + " sample. The roll goes back to a built-in sound.");
+    styleChip (clear, 7.5f);
 }
 
 DrumsPanel::DrumsPanel (Elv8AudioProcessor& p)
@@ -422,9 +456,15 @@ DrumsPanel::DrumsPanel (Elv8AudioProcessor& p)
       pitch (p.apvts, "roll_pitch", "PITCH"), filter (p.apvts, "roll_filter", "FILTER"),
       lock ([&p] { return p.isLocked (5); }, [&p] (bool b) { p.setLocked (5, b); })
 {
-    for (auto* s : { &kick, &snare })
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &s->on, &s->sound, &s->level, &s->tone, &s->start, &s->rate })
+    for (int k = 0; k < 2; ++k)
+    {
+        auto* s = k == 0 ? &kick : &snare;
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &s->on, &s->sound, &s->level, &s->tone, &s->rate, &s->load })
             addAndMakeVisible (c);
+        addChildComponent (s->clear);
+        s->load.onClick = [this, k] { openChooser (k); };
+        s->clear.onClick = [this, k] { proc.clearDrumSample (k); update(); };
+    }
     curve.setFontSize (8.5f);
     curve.gap = 3;
     for (auto* k : { &pitch, &filter }) { k->titleSize = 7.0f; k->valueSize = 8.0f; k->titleH = 11; k->valueH = 12; }
@@ -438,8 +478,9 @@ void DrumsPanel::resized()
     {
         s->on.setBounds (x + 8, 50, 58, 20);
         s->sound.setBounds (x + 72, 50, 214, 20);
-        s->start.setBounds (x + 50, 80, 62, 20);
-        s->rate.setBounds (x + 160, 80, 98, 20);
+        s->load.setBounds (x + 8, 80, 40, 20);
+        s->clear.setBounds (x + 128, 82, 16, 16);
+        s->rate.setBounds (x + 182, 80, 80, 20);
         s->level.setBounds (x + 294, 44, 40, 64);
         s->tone.setBounds (x + 336, 44, 40, 64);
         x += 394;
@@ -458,6 +499,59 @@ void DrumsPanel::update()
     snareFlash = sh != snareSeen ? 1.0f : snareFlash * 0.7f;
     kickSeen = kh; snareSeen = sh;
     if (kickFlash > 0.02f || snareFlash > 0.02f) repaint (0, 40, 800, 70);
+    for (int k = 0; k < 2; ++k)
+    {
+        auto& s = k == 0 ? kick : snare;
+        const auto nm = proc.getSampleName (k);
+        const auto bars = barsText (proc, 6 + k);
+        if (nm != s.shownName || bars != s.shownBars)
+        {
+            s.shownName = nm; s.shownBars = bars;
+            s.clear.setVisible (nm.isNotEmpty());
+            repaint();
+        }
+    }
+    if (messageTicks > 0 && --messageTicks == 0) { message.clear(); messageFor = -1; repaint(); }
+}
+
+void DrumsPanel::openChooser (int which)
+{
+    chooser = std::make_unique<juce::FileChooser> (which == 0 ? "Load a kick" : "Load a snare",
+                                                   juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                                                   "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    juce::Component::SafePointer<DrumsPanel> safe (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe, which] (const juce::FileChooser& fc)
+                          {
+                              if (safe == nullptr) return;
+                              const auto f = fc.getResult();
+                              if (f.existsAsFile()) safe->loaded (which, safe->proc.loadDrumSample (which, f));
+                          });
+}
+
+void DrumsPanel::loaded (int which, const juce::String& error)
+{
+    message = error;
+    messageFor = error.isNotEmpty() ? which : -1;
+    messageTicks = error.isNotEmpty() ? 150 : 0;
+    update();
+    repaint();
+}
+
+bool DrumsPanel::isInterestedInFileDrag (const juce::StringArray& files)
+{
+    for (const auto& f : files)
+        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;ogg;mp3")) return true;
+    return false;
+}
+
+void DrumsPanel::filesDropped (const juce::StringArray& files, int x, int)
+{
+    const int which = x < 404 ? 0 : 1;
+    dragOver = -1;
+    for (const auto& f : files)
+        if (juce::File (f).hasFileExtension ("wav;aif;aiff;flac;ogg;mp3")) { loaded (which, proc.loadDrumSample (which, juce::File (f))); return; }
+    repaint();
 }
 
 void DrumsPanel::paint (juce::Graphics& g)
@@ -474,12 +568,30 @@ void DrumsPanel::paint (juce::Graphics& g)
         g.fillRoundedRectangle (sr, 7.0f);
         g.setColour (col::edge);
         g.drawRoundedRectangle (sr, 7.0f, 1.0f);
-        smallLabel (g, x + 44.0f, 86.0f, "START", 1);
-        smallLabel (g, x + 154.0f, 86.0f, "RATE", 1);
+        smallLabel (g, x + 176.0f, 86.0f, "RATE", 1);
+        // your own sample: its name, or how to get one in
+        {
+            const auto& s = k == 0 ? kick : snare;
+            const bool has = s.shownName.isNotEmpty();
+            const bool err = messageFor == k && message.isNotEmpty();
+            const auto t = err ? message : has ? s.shownName : juce::String ("your own, or drop a file");
+            g.setColour (err ? col::lo : has ? col::ink : col::faint);
+            g.setFont (LnF::inter (has ? W::bold : W::regular, 7.5f));
+            g.drawFittedText (t, juce::Rectangle<int> ((int) x + 52, 80, has ? 74 : 98, 20), juce::Justification::centredLeft, 2, 0.8f);
+            // where the roll plays, set by dragging its bar in the event window
+            text (g, x + 286.0f, 103.0f, s.shownBars, col::muted, 6.5f, W::bold, 1, 0.6f);
+        }
+        if (dragOver == k)
+        {
+            g.setColour (col::acc.withAlpha (0.12f));
+            g.fillRoundedRectangle (sr, 7.0f);
+            g.setColour (col::acc);
+            g.drawRoundedRectangle (sr.reduced (1.0f), 7.0f, 1.6f);
+        }
         // a light that flashes on every hit
         const float fl = k == 0 ? kickFlash : snareFlash;
         g.setColour (col::track.interpolatedWith (col::hi, fl));
-        g.fillEllipse (x + 268.0f, 86.0f, 8.0f, 8.0f);
+        g.fillEllipse (x + 270.0f, 86.0f, 8.0f, 8.0f);
         x += 394.0f;
     }
     const juce::Rectangle<float> rr (802.0f, 40.0f, 152.0f, 72.0f);

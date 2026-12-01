@@ -90,14 +90,14 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
     if (firstBlock)
     {
         inSm.reset (dbToGain (p.inGainDb)); outSm.reset (dbToGain (p.outGainDb)); mixSm.reset (p.mix);
-        riserSm.reset (p.riserLevel * 0.9f); sweepSm.reset (p.sweepLevel * 0.8f);
+        riserSm.reset (p.risersOn ? p.riserLevel * 0.9f : 0.0f); sweepSm.reset (p.sweepsOn ? p.sweepLevel * 0.8f : 0.0f);
     }
     firstBlock = false;
     inSm.setTarget (dbToGain (p.inGainDb));
     outSm.setTarget (dbToGain (p.outGainDb));
     mixSm.setTarget (p.mix);
-    riserSm.setTarget (p.riserLevel * 0.9f);
-    sweepSm.setTarget (p.sweepLevel * 0.8f);
+    riserSm.setTarget (p.risersOn ? p.riserLevel * 0.9f : 0.0f);
+    sweepSm.setTarget (p.sweepsOn ? p.sweepLevel * 0.8f : 0.0f);
     filter.setType (p.filterType);
     wash.setType (p.washType);
 
@@ -208,36 +208,43 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
         pitch.process (l, r, p.pitchSt * m);
         wash.process (l, r, p.wash * m, p.tails ? 1.0f : std::min (1.0f, m * 8.0f));
 
+        // ---- how far through its own bar an element is, and how much of it to play: 1 inside the bar,
+        // fading to 0 over the last 1/16 note when the bar ends before the drop
+        auto span = [&] (float in, float out, float& u, float& endGain)
+        {
+            const float a1 = std::max (in + 0.005f, out);
+            if (! running || x < in || x >= a1) return false;
+            u = (x - in) / (a1 - in);
+            endGain = a1 >= 0.999f ? 1.0f : (float) std::clamp ((double) (a1 - x) * buildQ / kEndFadeQ, 0.0, 1.0);
+            return true;
+        };
+
         // ---- risers
         Clock clk; clk.spq = spq;
         float rl = 0.0f, rr = 0.0f;
         bool anySound = false;
-        for (int k = 0; k < kNumLayers; ++k)
+        const bool risersAudible = p.risersOn || riserSm.value > 0.0f;
+        for (int k = 0; k < kNumLayers && risersAudible; ++k)
         {
             const int type = p.riserType[(size_t) k];
             if (type <= 0) continue;
-            const float f = startFraction (p.riserStart[(size_t) k]);
-            float rp = 0.0f, amp = 0.0f;
-            if (running && ! fall && x >= f)
+            const float in = p.riserIn[(size_t) k], out = p.riserOut[(size_t) k];
+            float rp = 0.0f, amp = 0.0f, u = 0.0f, eg = 1.0f;
+            if (span (in, out, u, eg))
             {
-                const float u = (x - f) / (1.0f - f);
-                rp = buildCurve (p.curve, u); amp = 1.0f;
-                clk.beat = ppq - (startPpq + f * buildQ);
+                // each riser rises over its own bar: from where it comes in to where it ends
+                rp = fall ? 1.0f - buildCurve (p.curve, u) : buildCurve (p.curve, u);
+                amp = (fall ? std::min (1.0f, u * 50.0f) : 1.0f) * eg;
+                clk.beat = ppq - (startPpq + in * buildQ);
             }
-            else if (running && fall && x < 1.0f - f)
-            {
-                const float u = x / (1.0f - f);
-                rp = 1.0f - buildCurve (p.curve, u); amp = std::min (1.0f, u * 50.0f);
-                clk.beat = ppq - startPpq;
-            }
-            else if (! running && ! fall && tailQ > 0.0 && sinceDrop >= 0.0 && sinceDrop < tailQ)
+            else if (! running && ! fall && out >= 0.999f && tailQ > 0.0 && sinceDrop >= 0.0 && sinceDrop < tailQ)
             {
                 rp = 1.0f; amp = 1.0f - (float) (sinceDrop / tailQ);
-                clk.beat = sinceDrop + (1.0 - f) * buildQ;
+                clk.beat = sinceDrop + (1.0 - in) * buildQ;
             }
             if (amp <= 0.0f) continue;
             float a = 0.0f, b = 0.0f;
-            risers[(size_t) k].riser (type - 1, rp, amp * p.riserLvl[(size_t) k], clk, a, b);
+            risers[(size_t) k].riser (type - 1, rp, amp * p.riserLvl[(size_t) k], clk, a, b, p.riserKey);
             rl += a; rr += b; anySound = true;
             actR[k] = std::max (actR[k], std::max (std::abs (a), std::abs (b)));
         }
@@ -246,24 +253,23 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
         float sl = 0.0f, sr2 = 0.0f;
         const float lfoGain = 1.0f - 0.45f * depth * (1.0f - lfo);
         const float freqMul = depth > 0.0f ? std::pow (2.0f, 1.2f * depth * lfo) : 1.0f;
-        for (int k = 0; k < kNumLayers; ++k)
+        const bool sweepsAudible = p.sweepsOn || sweepSm.value > 0.0f;
+        for (int k = 0; k < kNumLayers && sweepsAudible; ++k)
         {
             const int type = p.sweepType[(size_t) k];
             if (type <= 0) continue;
-            const int si = p.sweepStart[(size_t) k];
-            float u = 0.0f, env = 0.0f;
+            const float in = p.sweepIn[(size_t) k], out = p.sweepOut[(size_t) k];
+            float u = 0.0f, env = 0.0f, eg = 1.0f;
             bool falling = false;
             if (fall)
             {
-                const float f = si >= 4 ? 0.0f : startFraction (si);
-                if (running && x < 1.0f - f)
+                if (span (in, out, u, eg))
                 {
-                    u = x / (1.0f - f);
-                    env = (1.0f - u) * (1.0f - u) * std::min (1.0f, u * 50.0f);
+                    env = (1.0f - u) * (1.0f - u) * std::min (1.0f, u * 50.0f) * eg;
                     falling = true;
                 }
             }
-            else if (si >= 4)
+            else if (p.sweepDrop[(size_t) k])
             {
                 if (sinceDrop >= 0.0 && sinceDrop < barQ)
                 {
@@ -274,9 +280,8 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
             }
             else
             {
-                const float f = startFraction (si);
-                if (running && x >= f) { u = (x - f) / (1.0f - f); env = std::pow (u, 1.2f); }
-                else if (! running && tailQ > 0.0 && sinceDrop >= 0.0 && sinceDrop < tailQ) { u = 1.0f; env = 1.0f - (float) (sinceDrop / tailQ); }
+                if (span (in, out, u, eg)) env = std::pow (u, 1.2f) * eg;
+                else if (! running && out >= 0.999f && tailQ > 0.0 && sinceDrop >= 0.0 && sinceDrop < tailQ) { u = 1.0f; env = 1.0f - (float) (sinceDrop / tailQ); }
             }
             if (env <= 0.0f) continue;
             float a = 0.0f, b = 0.0f;
@@ -290,19 +295,23 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
         for (int k = 0; k < 2; ++k)
         {
             const auto& d = k == 0 ? p.kick : p.snare;
-            const float f = startFraction (d.start);
-            float u = 0.0f;
+            float u = 0.0f, eg = 1.0f;
             double beat = 0.0;
             bool active = false;
-            if (d.on && running && ! fall && x >= f) { u = (x - f) / (1.0f - f); beat = ppq - (startPpq + f * buildQ); active = true; }
-            else if (d.on && running && fall && x < 1.0f - f) { u = 1.0f - x / (1.0f - f); beat = ppq - startPpq; active = true; }
+            if (d.on && span (d.in, d.out, u, eg))
+            {
+                if (fall) u = 1.0f - u;      // a fall's roll slows down as it goes
+                beat = ppq - (startPpq + d.in * buildQ);
+                active = true;
+            }
             auto& g = drumGain[(size_t) k];
             g.setTarget (active ? 1.0f : 0.0f);
             const float gain = g.next();
             if (gain <= 0.0f) { drums[(size_t) k].stop(); continue; }
             float a = 0.0f, b = 0.0f;
             const int before = drums[(size_t) k].hits;
-            drums[(size_t) k].process (k == 0, d.sound, d.tone, beat, u, d.rate, p.rollCurve == 1, p.rollPitchSt * u, active, clk, a, b);
+            drums[(size_t) k].process (k == 0, d.sound, d.tone, beat, u, d.rate, p.rollCurve == 1, p.rollPitchSt * u, active, clk, a, b,
+                                       samples[(size_t) k]);
             if (drums[(size_t) k].hits != before) ++(k == 0 ? kickHits : snareHits);
             dl += gain * d.level * a; dr += gain * d.level * b;
             anyDrum = true;

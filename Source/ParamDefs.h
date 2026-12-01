@@ -33,10 +33,27 @@ inline std::vector<std::string> withOff (const std::vector<std::string>& v) { st
 
 inline const char* riserType (int i)  { static const char* k[] = { "riser1_type", "riser2_type", "riser3_type" }; return k[i]; }
 inline const char* riserLevel (int i) { static const char* k[] = { "riser1_level", "riser2_level", "riser3_level" }; return k[i]; }
-inline const char* riserStart (int i) { static const char* k[] = { "riser1_start", "riser2_start", "riser3_start" }; return k[i]; }
+inline const char* riserStart (int i) { static const char* k[] = { "riser1_start", "riser2_start", "riser3_start" }; return k[i]; }   // 0.1 only: read from old sessions
+inline const char* riserIn (int i)    { static const char* k[] = { "riser1_in", "riser2_in", "riser3_in" }; return k[i]; }
+inline const char* riserOut (int i)   { static const char* k[] = { "riser1_out", "riser2_out", "riser3_out" }; return k[i]; }
 inline const char* sweepType (int i)  { static const char* k[] = { "sweep1_type", "sweep2_type", "sweep3_type" }; return k[i]; }
 inline const char* sweepLevel (int i) { static const char* k[] = { "sweep1_level", "sweep2_level", "sweep3_level" }; return k[i]; }
-inline const char* sweepStart (int i) { static const char* k[] = { "sweep1_start", "sweep2_start", "sweep3_start" }; return k[i]; }
+inline const char* sweepStart (int i) { static const char* k[] = { "sweep1_start", "sweep2_start", "sweep3_start" }; return k[i]; }   // 0.1 only
+inline const char* sweepIn (int i)    { static const char* k[] = { "sweep1_in", "sweep2_in", "sweep3_in" }; return k[i]; }
+inline const char* sweepOut (int i)   { static const char* k[] = { "sweep1_out", "sweep2_out", "sweep3_out" }; return k[i]; }
+inline const char* sweepDrop (int i)  { static const char* k[] = { "sweep1_drop", "sweep2_drop", "sweep3_drop" }; return k[i]; }
+
+/** The eight bars in the event window, in the order they're drawn: 3 risers, 3 sweeps, the kick and the snare.
+    Each has an IN and an OUT, in % of the build. */
+constexpr int kNumElements = 8;
+inline std::string elementIn (int e)  { return e < 3 ? riserIn (e) : e < 6 ? sweepIn (e - 3) : (e == 6 ? "kick_in" : "snare_in"); }
+inline std::string elementOut (int e) { return e < 3 ? riserOut (e) : e < 6 ? sweepOut (e - 3) : (e == 6 ? "kick_out" : "snare_out"); }
+/** Song keys for the risers: index 0 is FREE (each riser at its own pitch), then C to B. */
+inline const std::vector<std::string>& keyNames()
+{
+    static const std::vector<std::string> t { "Free", "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    return t;
+}
 
 /** Build lengths in bars. */
 inline int lengthBars (int i) { static const int b[] = { 1, 2, 4, 8, 16 }; return b[std::clamp (i, 0, 4)]; }
@@ -59,6 +76,7 @@ struct ParamDef
     std::string unit;
     std::vector<std::string> choices;
     std::string tip;
+    int version = 1;     // the version a parameter arrived in (2 = ELV8 0.2), so hosts keep automation in order
 };
 
 inline const std::vector<ParamDef>& paramDefs()
@@ -107,28 +125,22 @@ inline const std::vector<ParamDef>& paramDefs()
         {
             const int defType[] = { 1, 2, 0 };
             const float defLevel[] = { 80, 55, 60 };
-            const int defStart[] = { 0, 1, 2 };
             for (int i = 0; i < kNumLayers; ++i)
             {
                 const auto n = std::to_string (i + 1);
                 C (riserType (i), "Riser " + n, withOff (riserNames()), defType[i], "RISER " + n + ": the sound on this layer. Up to 3 layers play at once.");
                 F (riserLevel (i), "Riser " + n + " Level", 0, 100, defLevel[i], "%", "LVL: how loud this riser layer is.");
-                C (riserStart (i), "Riser " + n + " Start", { "Start", "1/4", "1/2", "3/4" }, defStart[i],
-                   "START: where in the build this riser comes in. Later layers make the build thicker near the drop.");
             }
         }
         // ---- sweeps
         {
             const int defType[] = { 1, 4, 0 };
             const float defLevel[] = { 70, 55, 60 };
-            const int defStart[] = { 0, 4, 0 };
             for (int i = 0; i < kNumLayers; ++i)
             {
                 const auto n = std::to_string (i + 1);
                 C (sweepType (i), "Sweep " + n, withOff (sweepNames()), defType[i], "SWEEP " + n + ": the whoosh on this layer. Up to 3 layers play at once.");
                 F (sweepLevel (i), "Sweep " + n + " Level", 0, 100, defLevel[i], "%", "LVL: how loud this sweep layer is.");
-                C (sweepStart (i), "Sweep " + n + " Start", { "Start", "1/4", "1/2", "3/4", "Drop" }, defStart[i],
-                   "START: where in the build this sweep comes in. DROP plays it just after the drop, falling away.");
             }
         }
         C ("impact", "Impact", { "None", "Sub Boom", "Crash", "Glitch", "Big Hit" }, 1,
@@ -141,16 +153,16 @@ inline const std::vector<ParamDef>& paramDefs()
         {
             const std::vector<std::string> rates { "1/4 to 1/16", "1/4 to 1/32", "1/8 to 1/32", "1/2 to 1/16" };
             B ("kick_on", "Kick On", false, "KICK: a kick roll that speeds up through the build and stops dead on the drop.");
-            C ("kick_sound", "Kick Sound", { "Punch", "Deep", "Hard", "Thump" }, 0, "KICK SOUND: PUNCH is tight, DEEP is long and low, HARD is driven, THUMP is soft and round.");
+            C ("kick_sound", "Kick Sound", { "Punch", "Deep", "Hard", "Thump", "Sample" }, 0,
+               "KICK SOUND: PUNCH is tight, DEEP is long and low, HARD is driven, THUMP is soft and round. SAMPLE plays the kick you loaded.");
             F ("kick_level", "Kick Level", 0, 100, 75, "%", "KICK LVL: how loud the kick roll is.");
             F ("kick_tone", "Kick Tone", 0, 100, 50, "%", "KICK TONE: more click and drive to the right.");
-            C ("kick_start", "Kick Start", { "Start", "1/4", "1/2", "3/4" }, 0, "KICK START: where in the build the kick roll comes in.");
             C ("kick_rate", "Kick Rate", rates, 0, "KICK RATE: how fast the kick starts and how fast it gets by the drop.");
             B ("snare_on", "Snare On", false, "SNARE: a snare roll that speeds up through the build and stops dead on the drop.");
-            C ("snare_sound", "Snare Sound", { "Crack", "Clap", "Tight", "Noise" }, 0, "SNARE SOUND: CRACK is the classic, CLAP is a stacked clap, TIGHT is short and bright, NOISE is a wash of white noise.");
+            C ("snare_sound", "Snare Sound", { "Crack", "Clap", "Tight", "Noise", "Sample" }, 0,
+               "SNARE SOUND: CRACK is the classic, CLAP is a stacked clap, TIGHT is short and bright, NOISE is a wash of white noise. SAMPLE plays the snare you loaded.");
             F ("snare_level", "Snare Level", 0, 100, 70, "%", "SNARE LVL: how loud the snare roll is.");
             F ("snare_tone", "Snare Tone", 0, 100, 50, "%", "SNARE TONE: darker to the left, brighter to the right.");
-            C ("snare_start", "Snare Start", { "Start", "1/4", "1/2", "3/4" }, 1, "SNARE START: where in the build the snare roll comes in.");
             C ("snare_rate", "Snare Rate", rates, 1, "SNARE RATE: how fast the snare starts and how fast it gets by the drop.");
             C ("roll_curve", "Roll Curve", { "Steps", "Smooth" }, 0, "ROLL: STEPS doubles the speed in time with your track. SMOOTH speeds up in one long rush.");
             F ("roll_pitch", "Roll Pitch", 0, 12, 0, "st", "ROLL PITCH: how far the kick and snare rise in pitch by the drop.");
@@ -171,6 +183,35 @@ inline const std::vector<ParamDef>& paramDefs()
         // ---- master
         F ("in_gain", "Input", -24, 24, 0, "dB", "INPUT: level going into ELV8.");
         F ("out_gain", "Output", -24, 24, 0, "dB", "OUTPUT: level coming out of ELV8.");
+
+        // ---- added in 0.2: where each bar starts and ends, on/off for the risers and sweeps, and the risers' key
+        const size_t first2 = d.size();
+        {
+            const float riserIns[] = { 0, 25, 50 };
+            for (int i = 0; i < kNumLayers; ++i)
+            {
+                const auto n = std::to_string (i + 1);
+                F (riserIn (i), "Riser " + n + " In", 0, 100, riserIns[i], "%", "IN: where riser " + n + " comes in, in % of the build. Drag the start of its bar in the event window.");
+                F (riserOut (i), "Riser " + n + " Out", 0, 100, 100, "%", "OUT: where riser " + n + " ends. 100% rises all the way to the drop. Drag the end of its bar.");
+            }
+            for (int i = 0; i < kNumLayers; ++i)
+            {
+                const auto n = std::to_string (i + 1);
+                F (sweepIn (i), "Sweep " + n + " In", 0, 100, 0, "%", "IN: where sweep " + n + " comes in, in % of the build. Drag the start of its bar in the event window.");
+                F (sweepOut (i), "Sweep " + n + " Out", 0, 100, 100, "%", "OUT: where sweep " + n + " ends. 100% runs to the drop. Drag the end of its bar.");
+                B (sweepDrop (i), "Sweep " + n + " After Drop", i == 1,
+                   "AFTER DROP: sweep " + n + " plays just after the drop, falling away. Drag its bar past the drop line to switch it on.");
+            }
+            F ("kick_in", "Kick In", 0, 100, 0, "%", "KICK IN: where the kick roll comes in. Drag the start of its bar in the event window.");
+            F ("kick_out", "Kick Out", 0, 100, 100, "%", "KICK OUT: where the kick roll stops. 100% runs right up to the drop.");
+            F ("snare_in", "Snare In", 0, 100, 25, "%", "SNARE IN: where the snare roll comes in. Drag the start of its bar in the event window.");
+            F ("snare_out", "Snare Out", 0, 100, 100, "%", "SNARE OUT: where the snare roll stops. 100% runs right up to the drop.");
+        }
+        B ("risers_on", "Risers On", true, "RISERS ON: switches all the risers on or off. Your layers stay set up for when you switch them back on.");
+        B ("sweeps_on", "Sweeps On", true, "SWEEPS ON: switches all the sweeps on or off. The impact on the drop still plays.");
+        C ("riser_key", "Riser Key", keyNames(), 0,
+           "KEY: the note the tonal risers start on, to match your song. They rise in whole octaves, so they land in key too. FREE: each riser at its own pitch.");
+        for (size_t k = first2; k < d.size(); ++k) d[k].version = 2;
         return d;
     }();
     return defs;
@@ -182,6 +223,33 @@ inline const ParamDef* findDef (const std::string& id)
     return nullptr;
 }
 
+/** Turns ELV8 0.1's START choices into 0.2's IN and OUT, for old sessions, presets and snapshots.
+    get(id, out) returns false when the id isn't there; set(id, value) writes the new value.
+    0.1's FALL played a layer that started at 1/4 from the start of the fall to 3/4 of the way, so that's kept. */
+template <typename Get, typename Set>
+inline void translateLegacyStarts (Get&& get, Set&& set)
+{
+    float mode = 0.0f;
+    const bool fall = get ("mode", mode) && mode > 0.5f;
+    auto convert = [&] (const std::string& startId, const std::string& inId, const std::string& outId, const std::string& dropId)
+    {
+        float s = 0.0f, dummy = 0.0f;
+        if (! get (startId, s) || get (inId, dummy)) return;   // nothing to translate, or already new
+        const int si = std::clamp ((int) std::lround (s), 0, 4);
+        if (! dropId.empty()) set (dropId, si == 4 ? 1.0f : 0.0f);
+        const float f = si >= 4 ? 0.0f : startFraction (si);
+        set (inId, fall ? 0.0f : f * 100.0f);
+        set (outId, fall ? (1.0f - f) * 100.0f : 100.0f);
+    };
+    for (int i = 0; i < kNumLayers; ++i)
+    {
+        convert (riserStart (i), riserIn (i), riserOut (i), {});
+        convert (sweepStart (i), sweepIn (i), sweepOut (i), sweepDrop (i));
+    }
+    convert ("kick_start", "kick_in", "kick_out", {});
+    convert ("snare_start", "snare_in", "snare_out", {});
+}
+
 /** The parts RANDOMISE can change, each of which you can lock. */
 constexpr int kNumLockGroups = 6;
 inline const char* lockName (int g) { static const char* k[] = { "build", "risers", "sweeps", "motion", "lfo", "drums" }; return k[g]; }
@@ -189,14 +257,14 @@ inline const std::vector<std::string>& lockGroupParams (int g)
 {
     static const std::vector<std::string> v[kNumLockGroups] = {
         { "length", "curve" },
-        { "riser_level", "riser1_type", "riser1_level", "riser1_start", "riser2_type", "riser2_level", "riser2_start",
-          "riser3_type", "riser3_level", "riser3_start" },
-        { "sweep_level", "sweep1_type", "sweep1_level", "sweep1_start", "sweep2_type", "sweep2_level", "sweep2_start",
-          "sweep3_type", "sweep3_level", "sweep3_start", "impact", "tail" },
+        { "riser_level", "riser1_type", "riser1_level", "riser1_in", "riser1_out", "riser2_type", "riser2_level", "riser2_in", "riser2_out",
+          "riser3_type", "riser3_level", "riser3_in", "riser3_out" },
+        { "sweep_level", "sweep1_type", "sweep1_level", "sweep1_in", "sweep1_out", "sweep1_drop", "sweep2_type", "sweep2_level",
+          "sweep2_in", "sweep2_out", "sweep2_drop", "sweep3_type", "sweep3_level", "sweep3_in", "sweep3_out", "sweep3_drop", "impact", "tail" },
         { "filter", "wash", "pitch", "filter_type", "wash_type" },
         { "lfo_depth", "lfo_rate", "lfo_shape", "lfo_grows" },
-        { "kick_on", "kick_sound", "kick_level", "kick_tone", "kick_start", "kick_rate", "snare_on", "snare_sound", "snare_level",
-          "snare_tone", "snare_start", "snare_rate", "roll_curve", "roll_pitch", "roll_filter" },
+        { "kick_on", "kick_sound", "kick_level", "kick_tone", "kick_in", "kick_out", "kick_rate", "snare_on", "snare_sound", "snare_level",
+          "snare_tone", "snare_in", "snare_out", "snare_rate", "roll_curve", "roll_pitch", "roll_filter" },
     };
     return v[std::clamp (g, 0, kNumLockGroups - 1)];
 }

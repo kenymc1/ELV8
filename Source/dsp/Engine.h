@@ -41,6 +41,12 @@ public:
 
     double getSampleRate() const { return sr; }
 
+    /** Your own kick and snare for this block (either may be null). The caller keeps them alive until the block ends. */
+    void setSamples (const DrumSample* kick, const DrumSample* snare) noexcept { samples[0] = kick; samples[1] = snare; }
+
+    /** A bar that ends before the drop fades out over this many quarter notes, so it never clicks off. */
+    static constexpr double kEndFadeQ = 0.25;
+
     /** For the tests: the song position of the latest drop. */
     double lastDropPpq() const { return tailStartPpq; }
 
@@ -55,6 +61,7 @@ private:
     std::array<Voice, kNumLayers> risers, sweeps;
     Impact impact;
     std::array<DrumVoice, 2> drums;   // kick, snare
+    std::array<const DrumSample*, 2> samples { nullptr, nullptr };
     std::array<Smoother, 2> drumGain;
     Svf drumLp;
     int drumCounter = 0;

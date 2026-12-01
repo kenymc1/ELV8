@@ -12,7 +12,7 @@ public:
     ~Elv8AudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
-    void releaseResources() override {}
+    void releaseResources() override;
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
@@ -93,6 +93,13 @@ public:
 
     elv8::EngineParams readParams() const;
 
+    // ---- your own kick (0) and snare (1)
+    /** Loads a WAV, AIFF, FLAC (or anything the system can read) as the kick or snare. Returns an empty string, or what went wrong. */
+    juce::String loadDrumSample (int which, const juce::File& file);
+    void clearDrumSample (int which);
+    juce::String getSampleName (int which) const;
+    bool hasSample (int which) const { return getSampleName (which).isNotEmpty(); }
+
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
@@ -103,6 +110,11 @@ private:
     void applyPresetValues (const Pairs& v);
     void pushUndo (Values before, juce::String beforeName = {});
     juce::ValueTree snapshotTree (int i, bool create);
+    static void finishSample (elv8::DrumSample&, bool trimmed);
+    void installSample (int which, juce::ReferenceCountedObjectPtr<elv8::DrumSample>);
+    void pruneRetired();
+    static juce::ValueTree encodeSample (const elv8::DrumSample&);
+    static juce::ReferenceCountedObjectPtr<elv8::DrumSample> decodeSample (const juce::ValueTree&);
     void saveMidiMap();
     void loadMidiMap();
 
@@ -133,6 +145,14 @@ private:
     struct CcMove { int param; float value; };
     std::array<CcMove, 256> ccQueue {};
     juce::AbstractFifo ccFifo { 256 };
+
+    // your own drums: the message thread owns them, the audio thread reads the plain pointers once a block
+    juce::CriticalSection sampleLock;
+    std::array<juce::ReferenceCountedObjectPtr<elv8::DrumSample>, 2> ownedSample;
+    std::array<std::atomic<elv8::DrumSample*>, 2> activeSample { nullptr, nullptr };
+    std::atomic<int> sampleGen { 0 }, sampleSeen { 0 };
+    struct Retired { juce::ReferenceCountedObjectPtr<elv8::DrumSample> smp; int gen; };
+    std::vector<Retired> retired;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Elv8AudioProcessor)
 };

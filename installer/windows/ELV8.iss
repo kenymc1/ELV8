@@ -2,7 +2,7 @@
 ; Build: iscc /DMyVersion=0.1.0 /DBuildDir=C:\path\to\build installer\windows\ELV8.iss
 
 #ifndef MyVersion
-  #define MyVersion "0.1.0"
+  #define MyVersion "0.2.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\build"

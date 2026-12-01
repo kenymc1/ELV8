@@ -1,4 +1,5 @@
 #include "PluginProcessor.h"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "PluginEditor.h"
 #include "Presets.h"
 
@@ -19,7 +20,8 @@ bool isAction (const std::string& id) { return id == "go"; }
 /** Parameters that belong to the session rather than to a sound. */
 bool isSession (const std::string& id)
 {
-    return id == "in_gain" || id == "out_gain" || id == "trigger" || id == "trig_note" || id == "sc_thresh" || id == "on_bar";
+    return id == "in_gain" || id == "out_gain" || id == "trigger" || id == "trig_note" || id == "sc_thresh" || id == "on_bar"
+        || id == "riser_key";   // your song's key stays put when you change presets
 }
 /** How long a GO press holds the GO parameter down, so the audio thread always sees it. */
 constexpr double kGoHoldMs = 80.0;
@@ -30,7 +32,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Elv8AudioProcessor::createLa
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
     for (const auto& d : paramDefs())
     {
-        const juce::ParameterID id { d.id, 1 };
+        const juce::ParameterID id { d.id, d.version };
         switch (d.kind)
         {
             case ParamDef::Float:
@@ -123,15 +125,17 @@ EngineParams Elv8AudioProcessor::readParams() const
     for (int k = 0; k < kNumLayers; ++k)
     {
         const auto kk = (size_t) k;
-        e.riserType[kk] = i (riserType (k)); e.riserLvl[kk] = v (riserLevel (k)) * 0.01f; e.riserStart[kk] = i (riserStart (k));
-        e.sweepType[kk] = i (sweepType (k)); e.sweepLvl[kk] = v (sweepLevel (k)) * 0.01f; e.sweepStart[kk] = i (sweepStart (k));
+        e.riserType[kk] = i (riserType (k)); e.riserLvl[kk] = v (riserLevel (k)) * 0.01f;
+        e.riserIn[kk] = v (riserIn (k)) * 0.01f; e.riserOut[kk] = v (riserOut (k)) * 0.01f;
+        e.sweepType[kk] = i (sweepType (k)); e.sweepLvl[kk] = v (sweepLevel (k)) * 0.01f;
+        e.sweepIn[kk] = v (sweepIn (k)) * 0.01f; e.sweepOut[kk] = v (sweepOut (k)) * 0.01f; e.sweepDrop[kk] = b (sweepDrop (k));
     }
     e.impact = i ("impact"); e.impactLevel = v ("impact_level") * 0.01f; e.tail = i ("tail");
     auto drum = [&] (const std::string& n)
     {
         EngineParams::Drum d;
         d.on = b (n + "_on"); d.sound = i (n + "_sound"); d.level = v (n + "_level") * 0.01f; d.tone = v (n + "_tone") * 0.01f;
-        d.start = i (n + "_start"); d.rate = i (n + "_rate");
+        d.in = v (n + "_in") * 0.01f; d.out = v (n + "_out") * 0.01f; d.rate = i (n + "_rate");
         return d;
     };
     e.kick = drum ("kick"); e.snare = drum ("snare");
@@ -139,6 +143,8 @@ EngineParams Elv8AudioProcessor::readParams() const
     e.filterType = i ("filter_type"); e.washType = i ("wash_type"); e.tails = b ("tails");
     e.lfoRate = i ("lfo_rate"); e.lfoShape = i ("lfo_shape"); e.lfoGrows = b ("lfo_grows");
     e.inGainDb = v ("in_gain"); e.outGainDb = v ("out_gain");
+    e.risersOn = b ("risers_on"); e.sweepsOn = b ("sweeps_on");
+    e.riserKey = i ("riser_key") - 1;
     return e;
 }
 
@@ -203,7 +209,94 @@ void Elv8AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             if (auto q = pos->getPpqPosition()) t.ppq = *q; else t.playing = false;
             if (auto sig = pos->getTimeSignature()) { t.numerator = std::max (1, sig->numerator); t.denominator = std::max (1, sig->denominator); }
         }
+    // your own kick and snare: read once per block, then the block says which ones it saw
+    const int gen = sampleGen.load (std::memory_order_acquire);
+    engine.setSamples (activeSample[0].load (std::memory_order_acquire), activeSample[1].load (std::memory_order_acquire));
     engine.process (main, sc, readParams(), t, trig);
+    engine.setSamples (nullptr, nullptr);
+    sampleSeen.store (gen, std::memory_order_release);
+}
+
+//==============================================================================
+// Your own kick and snare
+juce::String Elv8AudioProcessor::loadDrumSample (int which, const juce::File& file)
+{
+    which = juce::jlimit (0, 1, which);
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file));
+    if (reader == nullptr) return "ELV8 can't read " + file.getFileName() + ". Try a WAV, AIFF or FLAC file.";
+    if (reader->lengthInSamples <= 0 || reader->sampleRate <= 0.0) return file.getFileName() + " has no audio in it.";
+    auto smp = juce::ReferenceCountedObjectPtr<DrumSample> (new DrumSample());
+    const int maxLen = (int) std::min<juce::int64> (reader->lengthInSamples, (juce::int64) (DrumSample::kMaxSeconds * reader->sampleRate));
+    const int ch = (int) std::min<unsigned int> (2u, reader->numChannels);
+    smp->audio.setSize (ch, maxLen);
+    reader->read (&smp->audio, 0, maxLen, 0, true, ch > 1);
+    smp->rate = reader->sampleRate;
+    smp->name = file.getFileNameWithoutExtension();
+    smp->path = file.getFullPathName();
+    finishSample (*smp, reader->lengthInSamples > maxLen);
+    installSample (which, smp);
+
+    // load it and you want to hear it: SAMPLE on, and the drum on
+    const std::string n = which == 0 ? "kick" : "snare";
+    const auto before = captureValues();
+    applyingBulk = true;
+    setParamPlain (n + "_sound", 4.0f);
+    setParamPlain (n + "_on", 1.0f);
+    applyingBulk = false;
+    pushUndo (before);
+    return {};
+}
+
+void Elv8AudioProcessor::finishSample (DrumSample& smp, bool trimmed)
+{
+    // a sample that was cut short at the time limit gets a 20 ms fade, so it never ends on a click
+    if (trimmed)
+    {
+        const int n = smp.audio.getNumSamples();
+        const int fade = std::min (n, (int) (0.02 * smp.rate));
+        for (int c = 0; c < smp.audio.getNumChannels(); ++c) smp.audio.applyGainRamp (c, n - fade, fade, 1.0f, 0.0f);
+    }
+}
+
+void Elv8AudioProcessor::installSample (int which, juce::ReferenceCountedObjectPtr<DrumSample> smp)
+{
+    const juce::ScopedLock sl (sampleLock);
+    // keep the old one alive until the audio thread has finished a block without it
+    if (ownedSample[(size_t) which] != nullptr) retired.push_back ({ ownedSample[(size_t) which], sampleGen.load() + 1 });
+    ownedSample[(size_t) which] = smp;
+    activeSample[(size_t) which].store (smp.get(), std::memory_order_release);
+    sampleGen.fetch_add (1, std::memory_order_acq_rel);
+    pruneRetired();
+}
+
+void Elv8AudioProcessor::pruneRetired()
+{
+    const int seen = sampleSeen.load (std::memory_order_acquire);
+    retired.erase (std::remove_if (retired.begin(), retired.end(), [seen] (const Retired& r) { return seen >= r.gen; }), retired.end());
+}
+
+void Elv8AudioProcessor::clearDrumSample (int which)
+{
+    which = juce::jlimit (0, 1, which);
+    installSample (which, nullptr);
+    const std::string n = which == 0 ? "kick" : "snare";
+    if (std::lround (p (n + "_sound")->load()) >= 4) setParamPlain (n + "_sound", 0.0f);
+}
+
+juce::String Elv8AudioProcessor::getSampleName (int which) const
+{
+    const juce::ScopedLock sl (sampleLock);
+    const auto& s = ownedSample[(size_t) juce::jlimit (0, 1, which)];
+    return s != nullptr ? s->name : juce::String();
+}
+
+void Elv8AudioProcessor::releaseResources()
+{
+    const juce::ScopedLock sl (sampleLock);
+    sampleSeen.store (sampleGen.load());   // the audio thread has stopped, so nothing old is in use
+    pruneRetired();
 }
 
 //==============================================================================
@@ -226,6 +319,12 @@ void Elv8AudioProcessor::pressGo()
 
 void Elv8AudioProcessor::timerCallback()
 {
+    // let go of replaced samples once the audio thread is done with them
+    {
+        const juce::ScopedTryLock sl (sampleLock);
+        if (sl.isLocked() && ! retired.empty()) pruneRetired();
+    }
+
     // a GO press lets go after a moment, ready for the next one
     if (goPressedAt > 0.0 && juce::Time::getMillisecondCounterHiRes() - goPressedAt > kGoHoldMs)
     {
@@ -374,8 +473,16 @@ void Elv8AudioProcessor::applyValues (const Values& v, bool keepSession)
     applyingBulk = false;
 }
 
-void Elv8AudioProcessor::applyPresetValues (const Pairs& values)
+void Elv8AudioProcessor::applyPresetValues (const Pairs& given)
 {
+    // presets saved by ELV8 0.1 (and the factory list) give START choices: turn them into IN and OUT
+    Pairs values = given;
+    translateLegacyStarts ([&values] (const std::string& id, float& out)
+                           {
+                               for (const auto& [k, val] : values) if (k == id) { out = val; return true; }
+                               return false;
+                           },
+                           [&values] (const std::string& id, float val) { values.emplace_back (id, val); });
     Values v;
     for (const auto& d : paramDefs())
     {
@@ -540,7 +647,8 @@ void Elv8AudioProcessor::randomise()
         {
             v.push_back ({ riserType (i), i < layers ? (float) (1 + r.nextInt (kNumRiserSounds)) : 0.0f });
             v.push_back ({ riserLevel (i), uni (45, 85) });
-            v.push_back ({ riserStart (i), i == 0 ? 0.0f : pick (3) });
+            v.push_back ({ riserIn (i), i == 0 ? 0.0f : 25.0f * pick (3) });
+            v.push_back ({ riserOut (i), 100.0f });
         }
     }
     if (! isLocked (2))
@@ -551,7 +659,10 @@ void Elv8AudioProcessor::randomise()
         {
             v.push_back ({ sweepType (i), i < layers ? (float) (1 + r.nextInt (kNumSweepSounds)) : 0.0f });
             v.push_back ({ sweepLevel (i), uni (40, 75) });
-            v.push_back ({ sweepStart (i), i == 0 ? 0.0f : (r.nextBool() ? 4.0f : pick (3)) });
+            const bool afterDrop = i > 0 && r.nextBool();
+            v.push_back ({ sweepDrop (i), afterDrop ? 1.0f : 0.0f });
+            v.push_back ({ sweepIn (i), i == 0 || afterDrop ? 0.0f : 25.0f * pick (3) });
+            v.push_back ({ sweepOut (i), 100.0f });
         }
         v.push_back ({ "impact", (float) (1 + r.nextInt (4)) });
         v.push_back ({ "tail", (float) (1 + r.nextInt (4)) });
@@ -568,12 +679,14 @@ void Elv8AudioProcessor::randomise()
     }
     if (! isLocked (5))
     {
-        v.push_back ({ "kick_on", r.nextFloat() < 0.5f ? 1.0f : 0.0f }); v.push_back ({ "kick_sound", pick (4) });
+        // a loaded sample stays the sound of its drum; RANDOMISE only picks among the built-in ones otherwise
+        const bool kickSample = std::lround (p ("kick_sound")->load()) >= 4, snareSample = std::lround (p ("snare_sound")->load()) >= 4;
+        v.push_back ({ "kick_on", r.nextFloat() < 0.5f ? 1.0f : 0.0f }); v.push_back ({ "kick_sound", kickSample ? 4.0f : pick (4) });
         v.push_back ({ "kick_level", uni (60, 85) }); v.push_back ({ "kick_tone", uni (25, 75) });
-        v.push_back ({ "kick_start", pick (3) }); v.push_back ({ "kick_rate", pick (4) });
-        v.push_back ({ "snare_on", r.nextFloat() < 0.6f ? 1.0f : 0.0f }); v.push_back ({ "snare_sound", pick (4) });
+        v.push_back ({ "kick_in", 25.0f * pick (3) }); v.push_back ({ "kick_out", 100.0f }); v.push_back ({ "kick_rate", pick (4) });
+        v.push_back ({ "snare_on", r.nextFloat() < 0.6f ? 1.0f : 0.0f }); v.push_back ({ "snare_sound", snareSample ? 4.0f : pick (4) });
         v.push_back ({ "snare_level", uni (55, 80) }); v.push_back ({ "snare_tone", uni (25, 75) });
-        v.push_back ({ "snare_start", pick (3) }); v.push_back ({ "snare_rate", pick (4) });
+        v.push_back ({ "snare_in", 25.0f * pick (3) }); v.push_back ({ "snare_out", 100.0f }); v.push_back ({ "snare_rate", pick (4) });
         v.push_back ({ "roll_curve", pick (2) }); v.push_back ({ "roll_pitch", r.nextFloat() < 0.5f ? (float) r.nextInt (13) : 0.0f });
         v.push_back ({ "roll_filter", uni (0, 70) });
     }
@@ -630,6 +743,13 @@ void Elv8AudioProcessor::selectSnapshot (int i)
     auto t = snapshotTree (i, false);
     apvts.state.setProperty ("snapshot", i, nullptr);
     if (! t.isValid()) return;   // an empty snapshot starts as a copy of what you have now
+    translateLegacyStarts ([&t] (const std::string& id, float& out)
+                           {
+                               if (! t.hasProperty (juce::Identifier (id))) return false;
+                               out = (float) t.getProperty (juce::Identifier (id));
+                               return true;
+                           },
+                           [&t] (const std::string& id, float val) { t.setProperty (juce::Identifier (id), val, nullptr); });
     Values v = now;
     const auto& defs = paramDefs();
     for (size_t k = 0; k < defs.size(); ++k)
@@ -654,7 +774,58 @@ void Elv8AudioProcessor::getStateInformation (juce::MemoryBlock& destData)
     for (auto c : state)
         if (c.hasType ("PARAM") && c.getProperty ("id").toString() == "go")
             c.setProperty ("value", 0.0f, nullptr);
+    // your own kick and snare go inside the set, so it opens with them wherever it goes
+    state.removeChild (state.getChildWithName ("SAMPLES"), nullptr);
+    {
+        juce::ValueTree samples ("SAMPLES");
+        const juce::ScopedLock sl (sampleLock);
+        for (int k = 0; k < 2; ++k)
+            if (const auto& smp = ownedSample[(size_t) k]; smp != nullptr)
+            {
+                auto e = encodeSample (*smp);
+                e.setProperty ("slot", k == 0 ? "kick" : "snare", nullptr);
+                samples.appendChild (e, nullptr);
+            }
+        if (samples.getNumChildren() > 0) state.appendChild (samples, nullptr);
+    }
     if (auto xml = state.createXml()) copyXmlToBinary (*xml, destData);
+}
+
+juce::ValueTree Elv8AudioProcessor::encodeSample (const DrumSample& smp)
+{
+    // stored as FLAC, which is lossless and about half the size of plain audio
+    juce::ValueTree e ("SAMPLE");
+    e.setProperty ("name", smp.name, nullptr);
+    e.setProperty ("path", smp.path, nullptr);
+    e.setProperty ("rate", smp.rate, nullptr);
+    juce::MemoryBlock flacData;
+    {
+        juce::FlacAudioFormat flac;
+        std::unique_ptr<juce::AudioFormatWriter> w (flac.createWriterFor (new juce::MemoryOutputStream (flacData, false),
+                                                                           std::clamp (smp.rate, 8000.0, 192000.0), (unsigned int) smp.audio.getNumChannels(),
+                                                                           24, {}, 0));
+        if (w != nullptr) w->writeFromAudioSampleBuffer (smp.audio, 0, smp.audio.getNumSamples());
+    }
+    e.setProperty ("flac", flacData.toBase64Encoding(), nullptr);
+    return e;
+}
+
+juce::ReferenceCountedObjectPtr<DrumSample> Elv8AudioProcessor::decodeSample (const juce::ValueTree& e)
+{
+    juce::MemoryBlock mb;
+    if (! mb.fromBase64Encoding (e.getProperty ("flac").toString()) || mb.getSize() == 0) return nullptr;
+    juce::FlacAudioFormat flac;
+    std::unique_ptr<juce::AudioFormatReader> reader (flac.createReaderFor (new juce::MemoryInputStream (mb, true), true));
+    if (reader == nullptr || reader->lengthInSamples <= 0) return nullptr;
+    auto smp = juce::ReferenceCountedObjectPtr<DrumSample> (new DrumSample());
+    const int len = (int) std::min<juce::int64> (reader->lengthInSamples, (juce::int64) (DrumSample::kMaxSeconds * reader->sampleRate) + 1);
+    const int ch = (int) std::min<unsigned int> (2u, reader->numChannels);
+    smp->audio.setSize (ch, len);
+    reader->read (&smp->audio, 0, len, 0, true, ch > 1);
+    smp->rate = (double) e.getProperty ("rate", reader->sampleRate);
+    smp->name = e.getProperty ("name").toString();
+    smp->path = e.getProperty ("path").toString();
+    return smp;
 }
 
 void Elv8AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -662,7 +833,34 @@ void Elv8AudioProcessor::setStateInformation (const void* data, int sizeInBytes)
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
         {
-            apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            auto tree = juce::ValueTree::fromXml (*xml);
+            // a set saved with ELV8 0.1 has START choices: turn them into IN and OUT
+            auto paramChild = [&tree] (const std::string& id)
+            {
+                for (auto c : tree) if (c.hasType ("PARAM") && c.getProperty ("id").toString() == juce::String (id)) return c;
+                return juce::ValueTree();
+            };
+            translateLegacyStarts ([&] (const std::string& id, float& out)
+                                   {
+                                       auto c = paramChild (id);
+                                       if (! c.isValid()) return false;
+                                       out = (float) c.getProperty ("value");
+                                       return true;
+                                   },
+                                   [&] (const std::string& id, float val)
+                                   {
+                                       juce::ValueTree c ("PARAM");
+                                       c.setProperty ("id", juce::String (id), nullptr);
+                                       c.setProperty ("value", val, nullptr);
+                                       tree.appendChild (c, nullptr);
+                                   });
+            // your own drums, back from the set
+            std::array<juce::ReferenceCountedObjectPtr<DrumSample>, 2> loaded;
+            for (auto e : tree.getChildWithName ("SAMPLES"))
+                loaded[e.getProperty ("slot").toString() == "snare" ? 1 : 0] = decodeSample (e);
+            tree.removeChild (tree.getChildWithName ("SAMPLES"), nullptr);
+            apvts.replaceState (tree);
+            for (int k = 0; k < 2; ++k) installSample (k, loaded[(size_t) k]);
             undoStack.clear(); redoStack.clear();
             loadMidiMap();
         }

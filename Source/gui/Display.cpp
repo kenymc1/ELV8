@@ -79,8 +79,8 @@ void Display::paint (juce::Graphics& g)
     smallLabel (g, 862.0f, 16.0f, "CURVE", 1);
 
     paintPlot (g, { kPlotX, 38.0f, kPlotW, 86.0f });
-    paintLanes (g, { kPlotX, 130.0f, kPlotW, 50.0f });
-    paintMeters (g, { 808.0f, 40.0f, 148.0f, 146.0f });
+    paintLanes (g, { kPlotX, kLanesY, kPlotW, kLanesH });
+    paintMeters (g, { 808.0f, 40.0f, 148.0f, 206.0f });
 }
 
 void Display::paintPlot (juce::Graphics& g, juce::Rectangle<float> r)
@@ -97,7 +97,7 @@ void Display::paintPlot (juce::Graphics& g, juce::Rectangle<float> r)
     {
         const float x = r.getX() + span * (float) b / (float) bars;
         g.setColour (col::edge.withAlpha (b % every == 0 ? 0.9f : 0.35f));
-        g.fillRect (x, r.getY(), 1.0f, r.getHeight() + 56.0f);
+        g.fillRect (x, r.getY(), 1.0f, r.getHeight() + 6.0f + kLanesH);
         if (b < bars && b % every == 0) text (g, x + 5.0f, r.getY() + 2.0f, juce::String (b + 1), col::label, 8.0f, W::medium);
     }
 
@@ -178,7 +178,7 @@ void Display::paintPlot (juce::Graphics& g, juce::Rectangle<float> r)
     {
         const float x = running ? px : r.getX();
         g.setColour (state == (int) Engine::Build::armed ? col::acc.withAlpha (0.7f) : juce::Colours::white);
-        g.fillRect (x - 0.5f, r.getY(), 1.4f, r.getHeight() + 56.0f);
+        g.fillRect (x - 0.5f, r.getY(), 1.4f, r.getHeight() + 6.0f + kLanesH);
         if (running)
         {
             g.setColour (col::blueHi);
@@ -200,52 +200,262 @@ void Display::paintPlot (juce::Graphics& g, juce::Rectangle<float> r)
     }
 }
 
-void Display::paintLanes (juce::Graphics& g, juce::Rectangle<float> r)
+std::vector<Display::Lane> Display::buildLanes()
 {
-    // one lane per layer that is on: risers orange, sweeps blue, drums with a tick on every hit
+    // a bar for every element that's on: risers orange, sweeps blue, drums with a tick on every hit
+    std::vector<Lane> out;
+    const bool risersOn = proc.getPlain ("risers_on") > 0.5f, sweepsOn = proc.getPlain ("sweeps_on") > 0.5f;
     const bool fall = proc.getPlain ("mode") > 0.5f;
-    const float span = r.getWidth() * 0.95f;
-    struct Lane { juce::String name; float from, to; bool blue; int drum; float act; };
-    std::vector<Lane> lanes;
     for (int k = 0; k < kNumLayers; ++k)
         if (proc.getPlain (riserType (k)) > 0.5f)
         {
-            const float f = startFraction ((int) std::lround (proc.getPlain (riserStart (k))));
-            lanes.push_back ({ "R" + juce::String (k + 1), fall ? 0.0f : f, fall ? 1.0f - f : 1.0f, false, -1, actR[(size_t) k] });
+            Lane l; l.element = k; l.name = "R" + juce::String (k + 1);
+            l.from = proc.getPlain (riserIn (k)) * 0.01f; l.to = proc.getPlain (riserOut (k)) * 0.01f;
+            l.muted = ! risersOn; l.act = actR[(size_t) k];
+            out.push_back (l);
         }
     for (int k = 0; k < kNumLayers; ++k)
         if (proc.getPlain (sweepType (k)) > 0.5f)
         {
-            const int s = (int) std::lround (proc.getPlain (sweepStart (k)));
-            const float f = startFraction (s);
-            if (s == 4) lanes.push_back ({ "S" + juce::String (k + 1), 1.0f, 1.05f, true, -1, actS[(size_t) k] });
-            else lanes.push_back ({ "S" + juce::String (k + 1), fall ? 0.0f : f, fall ? 1.0f - f : 1.0f, true, -1, actS[(size_t) k] });
+            Lane l; l.element = 3 + k; l.name = "S" + juce::String (k + 1); l.blue = true;
+            l.afterDrop = ! fall && proc.getPlain (sweepDrop (k)) > 0.5f;
+            l.from = l.afterDrop ? 1.0f : proc.getPlain (sweepIn (k)) * 0.01f;
+            l.to = l.afterDrop ? 1.05f : proc.getPlain (sweepOut (k)) * 0.01f;
+            l.muted = ! sweepsOn; l.act = actS[(size_t) k];
+            out.push_back (l);
         }
     for (int k = 0; k < 2; ++k)
     {
         const std::string n = k == 0 ? "kick" : "snare";
         if (proc.getPlain (n + "_on") < 0.5f) continue;
-        const float f = startFraction ((int) std::lround (proc.getPlain (n + "_start")));
-        lanes.push_back ({ k == 0 ? "KICK" : "SNARE", fall ? 0.0f : f, fall ? 1.0f - f : 1.0f, false, k, k == 0 ? kickFlash : snareFlash });
+        Lane l; l.element = 6 + k; l.name = k == 0 ? "KICK" : "SNARE"; l.drum = k;
+        l.from = proc.getPlain (n + "_in") * 0.01f; l.to = proc.getPlain (n + "_out") * 0.01f;
+        l.act = k == 0 ? kickFlash : snareFlash;
+        out.push_back (l);
     }
+    for (auto& l : out) if (! l.afterDrop) l.to = std::max (l.to, l.from + 0.005f);
+
+    const float span = lanesArea.getWidth() * 0.95f;
+    const float gap = 2.0f;
+    const float h = out.empty() ? 0.0f : std::min (12.0f, (lanesArea.getHeight() - gap * (float) (out.size() - 1)) / (float) out.size());
+    float y = lanesArea.getY();
+    for (auto& l : out)
+    {
+        l.rect = { lanesArea.getX() + span * l.from, y, std::max (6.0f, span * (l.to - l.from)), h };
+        y += h + gap;
+    }
+    return out;
+}
+
+float Display::fractionAt (float x) const
+{
+    const float span = lanesArea.getWidth() * 0.95f;
+    return (x - lanesArea.getX()) / span;
+}
+
+float Display::snapStep() const
+{
+    // a beat at a time, or coarser for long builds, so there are never more than 32 steps
+    const int bars = lengthBars ((int) std::lround (proc.getPlain ("length")));
+    int steps = bars * std::max (1, proc.getEngine().sigNum.load());
+    while (steps > 32) steps /= 2;
+    return 1.0f / (float) std::max (1, steps);
+}
+
+const Display::Lane* Display::laneAt (juce::Point<float> p, Grab& grab)
+{
+    grab = Grab::none;
+    for (const auto& l : lanes)
+    {
+        const auto hit = l.rect.expanded (3.0f, 1.0f);
+        if (! hit.contains (p)) continue;
+        if (l.afterDrop) grab = Grab::move;   // after the drop a sweep only moves back into the build
+        else if (p.x <= l.rect.getX() + 5.0f) grab = Grab::start;
+        else if (p.x >= l.rect.getRight() - 5.0f) grab = Grab::end;
+        else grab = Grab::move;
+        return &l;
+    }
+    return nullptr;
+}
+
+void Display::setElement (int element, float in, float out, int drop)
+{
+    auto set = [this] (const std::string& id, float plain)
+    {
+        if (auto* prm = proc.apvts.getParameter (id))
+        {
+            const float v = prm->convertTo0to1 (plain);
+            if (std::abs (prm->getValue() - v) > 1.0e-6f) prm->setValueNotifyingHost (v);
+        }
+    };
+    set (elementIn (element), juce::jlimit (0.0f, 100.0f, in * 100.0f));
+    set (elementOut (element), juce::jlimit (0.0f, 100.0f, out * 100.0f));
+    if (drop >= 0 && element >= 3 && element < 6) set (sweepDrop (element - 3), (float) drop);
+}
+
+void Display::mouseMove (const juce::MouseEvent& e)
+{
+    Grab g;
+    const auto* l = laneAt (e.position, g);
+    const int el = l != nullptr ? l->element : -1;
+    if (el != hoverElement || g != hoverGrab) { hoverElement = el; hoverGrab = g; repaint(); }
+    setMouseCursor (g == Grab::start || g == Grab::end ? juce::MouseCursor::LeftRightResizeCursor
+                  : g == Grab::move ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
+void Display::mouseExit (const juce::MouseEvent&)
+{
+    if (hoverElement >= 0 && dragElement < 0) { hoverElement = -1; hoverGrab = Grab::none; repaint(); }
+}
+
+void Display::mouseDown (const juce::MouseEvent& e)
+{
+    Grab g;
+    const auto* l = laneAt (e.position, g);
+    if (l == nullptr || e.mods.isPopupMenu()) return;
+    dragElement = l->element;
+    dragGrab = g;
+    dragIn = proc.getPlain (elementIn (dragElement)) * 0.01f;
+    dragOut = proc.getPlain (elementOut (dragElement)) * 0.01f;
+    dragWasDrop = l->afterDrop;
+    dragDownFrac = fractionAt (e.position.x);
+    for (const auto& id : { elementIn (dragElement), elementOut (dragElement) })
+        if (auto* prm = proc.apvts.getParameter (id)) prm->beginChangeGesture();
+    if (dragElement >= 3 && dragElement < 6)
+        if (auto* prm = proc.apvts.getParameter (sweepDrop (dragElement - 3))) prm->beginChangeGesture();
+}
+
+void Display::mouseDrag (const juce::MouseEvent& e)
+{
+    if (dragElement < 0) return;
+    const bool fine = e.mods.isShiftDown();
+    const float step = fine ? 0.0025f : snapStep();
+    auto snap = [step] (float v) { return std::round (v / step) * step; };
+    const float minLen = fine ? 0.01f : step;
+    const float f = fractionAt (e.position.x);
+    const bool isSweep = dragElement >= 3 && dragElement < 6;
+    const bool fall = proc.getPlain ("mode") > 0.5f;
+    float in = dragIn, out = dragOut;
+    int drop = -1;
+    if (dragGrab == Grab::start) in = juce::jlimit (0.0f, out - minLen, snap (f));
+    else if (dragGrab == Grab::end) out = juce::jlimit (in + minLen, 1.0f, snap (f));
+    else
+    {
+        const float len = std::max (minLen, dragOut - dragIn);
+        if (isSweep && ! fall && f > 1.0f)
+            drop = 1;                                               // past the drop line: plays after the drop
+        else if (dragWasDrop)
+        {
+            drop = 0;                                               // back into the build: its end follows the mouse
+            out = juce::jlimit (len, 1.0f, snap (f));
+            in = out - len;
+        }
+        else
+        {
+            if (isSweep) drop = 0;
+            in = juce::jlimit (0.0f, 1.0f - len, snap (dragIn + (f - dragDownFrac)));
+            out = in + len;
+        }
+    }
+    setElement (dragElement, in, out, drop);
+    repaint();
+}
+
+void Display::mouseUp (const juce::MouseEvent&)
+{
+    if (dragElement < 0) return;
+    for (const auto& id : { elementIn (dragElement), elementOut (dragElement) })
+        if (auto* prm = proc.apvts.getParameter (id)) prm->endChangeGesture();
+    if (dragElement >= 3 && dragElement < 6)
+        if (auto* prm = proc.apvts.getParameter (sweepDrop (dragElement - 3))) prm->endChangeGesture();
+    dragElement = -1;
+    dragGrab = Grab::none;
+    repaint();
+}
+
+void Display::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    // a double-click stretches a bar over the whole build
+    Grab g;
+    const auto* l = laneAt (e.position, g);
+    if (l == nullptr) return;
+    const int el = l->element;
+    for (const auto& id : { elementIn (el), elementOut (el) })
+        if (auto* prm = proc.apvts.getParameter (id)) prm->beginChangeGesture();
+    setElement (el, 0.0f, 1.0f, el >= 3 && el < 6 ? 0 : -1);
+    for (const auto& id : { elementIn (el), elementOut (el) })
+        if (auto* prm = proc.apvts.getParameter (id)) prm->endChangeGesture();
+    repaint();
+}
+
+juce::String Display::rangeText (const Lane& l) const
+{
+    if (l.afterDrop) return "AFTER THE DROP";
+    const int bars = lengthBars ((int) std::lround (proc.getPlain ("length")));
+    auto barAt = [bars] (float f)
+    {
+        if (f >= 0.999f) return juce::String ("DROP");
+        const float b = 1.0f + f * (float) bars;
+        if (std::abs (b - std::round (b)) < 0.01f) return "BAR " + juce::String (juce::roundToInt (b));
+        return "BAR " + juce::String (b, 2).trimCharactersAtEnd ("0");
+    };
+    return barAt (l.from) + juce::String (juce::CharPointer_UTF8 (" \xe2\x86\x92 ")) + barAt (l.to);
+}
+
+juce::String Display::getTooltip()
+{
+    const auto pos = getMouseXYRelative().toFloat();
+    Grab g;
+    if (const auto* l = laneAt (pos, g))
+    {
+        static const char* names[] = { "RISER 1", "RISER 2", "RISER 3", "SWEEP 1", "SWEEP 2", "SWEEP 3", "KICK", "SNARE" };
+        juce::String t = juce::String (names[juce::jlimit (0, 7, l->element)]) + ", " + rangeText (*l).toLowerCase() + ". ";
+        if (l->afterDrop) return t + "Drag it back left into the build to play it on the way up.";
+        t += "Drag to move it, drag either end to change where it comes in and where it stops, hold Shift for fine moves, double-click to fill the build.";
+        if (l->element >= 3 && l->element < 6) t += " Drag it past the drop to play it after the drop.";
+        return t;
+    }
+    if (lanesArea.contains (pos)) return "Every riser, sweep and drum you switch on gets a bar here. Drag the bars to set where each one plays.";
+    return {};
+}
+
+void Display::paintLanes (juce::Graphics& g, juce::Rectangle<float> r)
+{
+    lanesArea = r;
+    lanes = buildLanes();
     if (lanes.empty())
     {
         text (g, r.getX() + 4.0f, r.getY() + 16.0f, "no layers on: pick a riser, a sweep or the drums below", col::faint, 8.0f, W::regular);
         return;
     }
-    const float gap = 2.0f;
-    const float h = std::min (8.0f, (r.getHeight() - gap * (float) (lanes.size() - 1)) / (float) lanes.size());
+    const bool fall = proc.getPlain ("mode") > 0.5f;
     const int bars = lengthBars ((int) std::lround (proc.getPlain ("length")));
-    float y = r.getY();
     for (const auto& l : lanes)
     {
-        const juce::Rectangle<float> lr (r.getX() + span * l.from, y, std::max (6.0f, span * (l.to - l.from)), h);
-        g.setGradientFill (l.blue ? col::blueGrad (lr, 0.55f + 0.45f * std::min (1.0f, l.act * 3.0f))
-                                  : col::orange (lr, 0.55f + 0.45f * std::min (1.0f, l.act * 3.0f)));
+        const auto lr = l.rect;
+        const float h = lr.getHeight();
+        const bool active = l.element == dragElement || (dragElement < 0 && l.element == hoverElement);
+        const float alpha = l.muted ? 0.22f : 0.55f + 0.45f * std::min (1.0f, l.act * 3.0f);
+        // the lane's track, so you can see the room it can move in
+        g.setColour (col::track.withAlpha (0.45f));
+        g.fillRoundedRectangle (r.getX(), lr.getY(), r.getWidth() * 0.95f, h, h * 0.5f);
+        g.setGradientFill (l.blue ? col::blueGrad (lr, alpha) : col::orange (lr, alpha));
         g.fillRoundedRectangle (lr, h * 0.5f);
-        if (l.drum >= 0)
+        if (active)
         {
-            // where the hits fall: they get closer together towards the drop
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            g.drawRoundedRectangle (lr.reduced (0.5f), h * 0.5f, 1.2f);
+            // grab handles at both ends
+            if (! l.afterDrop)
+                for (float hx : { lr.getX() + 3.0f, lr.getRight() - 4.0f })
+                {
+                    g.setColour (juce::Colours::white.withAlpha (dragGrab != Grab::move || hoverGrab != Grab::move ? 0.95f : 0.6f));
+                    g.fillRoundedRectangle (hx - 0.5f, lr.getY() + 2.0f, 2.0f, h - 4.0f, 1.0f);
+                }
+        }
+        if (l.drum >= 0 && ! l.muted)
+        {
+            // where the hits fall: they get closer together towards the bar's end
             const std::string n = l.drum == 0 ? "kick" : "snare";
             const int rate = (int) std::lround (proc.getPlain (n + "_rate"));
             const bool smooth = proc.getPlain ("roll_curve") > 0.5f;
@@ -260,8 +470,20 @@ void Display::paintLanes (juce::Graphics& g, juce::Rectangle<float> r)
                 beat += 1.0 / DrumVoice::rateAt (rate, smooth, u);
             }
         }
-        text (g, lr.getX() + 4.0f, y + h * 0.5f - 4.0f, l.name, col::onInk, 6.0f, W::extraBold, -1, 0.6f);
-        y += h + gap;
+        const auto label = l.muted ? l.name + "  OFF" : l.name;
+        text (g, lr.getX() + 6.0f, lr.getY() + h * 0.5f - 4.5f, label, l.muted ? col::ink.withAlpha (0.6f) : col::onInk, 7.0f, W::extraBold, -1, 0.6f);
+        if (active)
+        {
+            // where it plays, in bars, while you hover or drag it
+            const auto t = rangeText (l);
+            const auto f = LnF::inter (W::bold, 7.0f, 0.8f);
+            const float tw = juce::GlyphArrangement::getStringWidth (f, t) + 12.0f;
+            const float tx = juce::jlimit (r.getX(), r.getRight() - tw, lr.getRight() + 6.0f > r.getX() + r.getWidth() * 0.95f - tw
+                                                                            ? lr.getX() - tw - 6.0f : lr.getRight() + 6.0f);
+            g.setColour (col::bg.withAlpha (0.92f));
+            g.fillRoundedRectangle (tx, lr.getY() - 1.0f, tw, h + 2.0f, 4.0f);
+            text (g, tx + 6.0f, lr.getY() + h * 0.5f - 4.5f, t, col::ink, 7.0f, W::bold, -1, 0.8f);
+        }
     }
 }
 

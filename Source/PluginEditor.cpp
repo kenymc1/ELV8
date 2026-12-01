@@ -31,15 +31,15 @@ Elv8AudioProcessorEditor::Elv8AudioProcessorEditor (Elv8AudioProcessor& p)
     input.setBounds (834, 4, 58, 68);
     output.setBounds (910, 4, 58, 68);
     presetBar.setBounds (16, 82, 968, 26);
-    display.setBounds (16, 118, 968, 196);
+    display.setBounds (16, 118, 968, 256);
     buildLock.setBounds (964, 120, 14, 16);
-    trigger.setBounds (16, 324, 968, 44);
-    risers.setBounds (16, 378, 312, 232);
-    sweeps.setBounds (338, 378, 312, 232);
-    motion.setBounds (660, 378, 324, 232);
-    drums.setBounds (16, 620, 968, 120);
-    launch.setBounds (16, 750, 540, 132);
-    controller.setBounds (566, 750, 418, 132);
+    trigger.setBounds (16, 384, 968, 44);
+    risers.setBounds (16, 438, 312, 232);
+    sweeps.setBounds (338, 438, 312, 232);
+    motion.setBounds (660, 438, 324, 232);
+    drums.setBounds (16, 680, 968, 120);
+    launch.setBounds (16, 810, 540, 132);
+    controller.setBounds (566, 810, 418, 132);
     overlay.setBounds (0, 0, designW, designH);
 
     setResizable (true, true);
@@ -125,9 +125,9 @@ void Elv8AudioProcessorEditor::timerCallback()
     auto i = hoverText();
     if (i.isEmpty())
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
-                              : "Pick risers, sweeps and the drum roll, set where each one starts, then hit GO. Everything lands on the drop.";
+                              : "Pick risers, sweeps and the drum roll, drag their bars to set where each one plays, then hit GO. Everything lands on the drop.";
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (680, 18, 130, 44); }
-    if (i != info) { info = i; board.repaint (16, 892, 968, 24); }
+    if (i != info) { info = i; board.repaint (16, 952, 968, 24); }
 
     // MIDI learn marks
     bool changed = proc.isLearning() != learning || proc.getLearnTarget() != learnTarget;
@@ -205,18 +205,18 @@ void Elv8AudioProcessorEditor::paintBoard (juce::Graphics& g)
 
     // info bar
     {
-        const juce::Rectangle<float> r (16.0f, 892.0f, 968.0f, 24.0f);
+        const juce::Rectangle<float> r (16.0f, 952.0f, 968.0f, 24.0f);
         g.setColour (col::panel);
         g.fillRoundedRectangle (r, 7.0f);
         g.setColour (col::edge);
         g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
         g.setColour (col::acc);
-        g.fillEllipse (28.0f, 901.0f, 6.0f, 6.0f);
+        g.fillEllipse (28.0f, 961.0f, 6.0f, 6.0f);
         g.setColour (col::ink);
         g.setFont (LnF::inter (W::regular, 9.0f));
         g.drawFittedText (info, r.withTrimmedLeft (26.0f).withTrimmedRight (12.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
     }
 
-    drawCompanyLogo (g, 500.0f, 932.0f, 9.0f);
-    text (g, 984.0f, 927.0f, "v" JucePlugin_VersionString, col::muted, 7.0f, W::bold, 1, 1.6f);
+    drawCompanyLogo (g, 500.0f, 992.0f, 9.0f);
+    text (g, 984.0f, 987.0f, "v" JucePlugin_VersionString, col::muted, 7.0f, W::bold, 1, 1.6f);
 }
