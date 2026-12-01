@@ -106,7 +106,7 @@ jobs:
           ELV8_NOTARY_PROFILE: ${{ env.HAS_NOTARY == 'true' && 'elv8-notary' || '' }}
         run: |
           VERSION=$(sed -n 's/^project(ELV8 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-          installer/mac/build_pkg.sh build "$VERSION"
+          bash installer/mac/build_pkg.sh build "$VERSION"
       - uses: actions/upload-artifact@v4
         with:
           name: ELV8-mac
