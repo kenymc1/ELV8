@@ -1,0 +1,349 @@
+// ELV8 - loads the built ELV8.vst3 the way a DAW does and plays audio through it.
+// Usage: Elv8HostTest /path/to/ELV8.vst3
+#include <juce_audio_processors/juce_audio_processors.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <cstdio>
+#include <random>
+#include <functional>
+#include "Presets.h"
+
+static int failures = 0, checks = 0;
+#define CHECK(cond, ...) do { ++checks; if (! (cond)) { ++failures; std::printf ("  FAIL: " __VA_ARGS__); std::printf ("\n"); } else { std::printf ("  ok: " __VA_ARGS__); std::printf ("\n"); } } while (0)
+
+static constexpr float kPeakLimit = 3.0f;   // ELV8 adds risers on top of the track, so a build can go past 0 dB; it must never run away
+
+static bool finite (const juce::AudioBuffer<float>& b)
+{
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i) if (! std::isfinite (b.getSample (c, i))) return false;
+    return true;
+}
+
+struct WrappedState { std::unique_ptr<juce::XmlElement> host, plugin; juce::MemoryBlock trailer; };
+static WrappedState unwrap (const juce::MemoryBlock& state)
+{
+    WrappedState w;
+    w.host = juce::AudioProcessor::getXmlFromBinary (state.getData(), (int) state.getSize());
+    if (w.host == nullptr) return w;
+    juce::MemoryBlock comp;
+    if (auto* c = w.host->getChildByName ("IComponent"); c != nullptr && comp.fromBase64Encoding (c->getAllSubText()) && comp.getSize() > 8)
+    {
+        w.plugin = juce::AudioProcessor::getXmlFromBinary (comp.getData(), (int) comp.getSize());
+        const auto len = (size_t) 8 + (size_t) juce::ByteOrder::littleEndianInt (static_cast<const char*> (comp.getData()) + 4);
+        if (len < comp.getSize()) w.trailer.append (static_cast<const char*> (comp.getData()) + len, comp.getSize() - len);
+    }
+    return w;
+}
+static juce::MemoryBlock rewrap (WrappedState& w)
+{
+    juce::MemoryBlock comp;
+    juce::AudioProcessor::copyXmlToBinary (*w.plugin, comp);
+    comp.append (w.trailer.getData(), w.trailer.getSize());
+    if (auto* c = w.host->getChildByName ("IComponent")) { c->deleteAllChildElements(); c->addTextElement (comp.toBase64Encoding()); }
+    juce::MemoryBlock out;
+    juce::AudioProcessor::copyXmlToBinary (*w.host, out);
+    return out;
+}
+
+static void pump (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); }
+
+/** A test track: a pulsing three-note chord. */
+static void fillInput (juce::AudioBuffer<float>& b, int mainCh, double sr, long long start, bool on)
+{
+    b.clear();
+    if (! on) return;
+    for (int i = 0; i < b.getNumSamples(); ++i)
+    {
+        const double t = (double) (start + i) / sr, tau = juce::MathConstants<double>::twoPi;
+        const double env = 0.5 + 0.5 * std::sin (tau * 0.5 * t);
+        const float x = (float) (0.15 * env * (std::sin (tau * 220.0 * t) + std::sin (tau * 277.2 * t) + std::sin (tau * 329.6 * t)));
+        for (int c = 0; c < mainCh; ++c) b.setSample (c, i, x);
+    }
+}
+
+static juce::AudioProcessorParameter* find (juce::AudioPluginInstance& inst, const char* name)
+{
+    for (auto* p : inst.getParameters()) if (p->getName (64) == name) return p;
+    return nullptr;
+}
+
+/** A host that is playing at 128 BPM in 4/4. */
+struct Head final : juce::AudioPlayHead
+{
+    double ppq = 0.0, bpm = 128.0;
+    juce::Optional<PositionInfo> getPosition() const override
+    {
+        PositionInfo i; i.setIsPlaying (true); i.setBpm (bpm); i.setPpqPosition (ppq);
+        i.setTimeSignature (TimeSignature { 4, 4 }); return i;
+    }
+};
+
+static int bufferChannels (juce::AudioPluginInstance& inst) { return std::max (inst.getTotalNumInputChannels(), inst.getTotalNumOutputChannels()); }
+static int mainChannels (juce::AudioPluginInstance& inst) { return std::max (1, inst.getMainBusNumInputChannels()); }
+
+/** Plays for a while (moving the head if there is one) and returns the loudest output sample from `from` seconds on.
+    `each` runs before every block with the block number, to press buttons or add MIDI. */
+static float play (juce::AudioPluginInstance& inst, double sr, int block, double seconds, bool withInput, bool* ok = nullptr,
+                   double from = 0.0, Head* head = nullptr, std::function<void (int, juce::MidiBuffer&)> each = {})
+{
+    juce::AudioBuffer<float> buf (bufferChannels (inst), block);
+    juce::MidiBuffer midi;
+    float peak = 0.0f;
+    const int outCh = std::max (1, inst.getMainBusNumOutputChannels());
+    for (int k = 0; k < (int) (sr * seconds) / block; ++k)
+    {
+        midi.clear();
+        if (each) each (k, midi);
+        fillInput (buf, mainChannels (inst), sr, (long long) k * block, withInput);
+        inst.processBlock (buf, midi);
+        if (ok != nullptr) for (int c = 0; c < outCh; ++c) for (int i = 0; i < block; ++i) *ok = *ok && std::isfinite (buf.getSample (c, i));
+        if ((double) k * block / sr >= from) for (int c = 0; c < outCh; ++c) peak = std::max (peak, buf.getMagnitude (c, 0, block));
+        if (head != nullptr) head->ppq += block / sr * (head->bpm / 60.0);
+    }
+    return peak;
+}
+
+/** Sets ELV8's parameters inside its saved state and loads it back, the way a set or preset would. */
+static void applyState (juce::AudioPluginInstance& inst, const std::vector<std::pair<std::string, float>>& values)
+{
+    juce::MemoryBlock s0; inst.getStateInformation (s0);
+    auto ws = unwrap (s0);
+    if (ws.plugin == nullptr) return;
+    for (auto* e : ws.plugin->getChildIterator())
+        if (e->hasTagName ("PARAM"))
+            for (const auto& d : elv8::paramDefs())
+                if (d.id == e->getStringAttribute ("id").toStdString())
+                {
+                    float v = d.def;
+                    for (auto& kv : values) if (kv.first == d.id) v = kv.second;
+                    e->setAttribute ("value", v);
+                }
+    auto s1 = rewrap (ws);
+    inst.setStateInformation (s1.getData(), (int) s1.getSize());
+    pump (20);
+}
+
+/** Presses GO for a moment, the way the button or a drawn automation clip would. */
+static void pressGo (juce::AudioProcessorParameter* go) { go->setValueNotifyingHost (1.0f); pump (5); }
+static void releaseGo (juce::AudioProcessorParameter* go) { go->setValueNotifyingHost (0.0f); pump (5); }
+
+int main (int argc, char** argv)
+{
+    if (argc < 2) { std::printf ("usage: Elv8HostTest ELV8.vst3\n"); return 2; }
+    juce::ScopedJuceInitialiser_GUI gui;
+    juce::AudioPluginFormatManager fm;
+    fm.addFormat (new juce::VST3PluginFormat());
+
+    juce::OwnedArray<juce::PluginDescription> types;
+    juce::VST3PluginFormat vst3;
+    vst3.findAllTypesForFile (types, juce::File::getCurrentWorkingDirectory().getChildFile (argv[1]).getFullPathName());
+    CHECK (types.size() == 1, "VST3 bundle scanned (%d plugin found)", types.size());
+    if (types.isEmpty()) return 1;
+    std::printf ("  plugin: %s by %s, category %s\n", types[0]->name.toRawUTF8(), types[0]->manufacturerName.toRawUTF8(), types[0]->category.toRawUTF8());
+    CHECK (! types[0]->isInstrument, "shows up as an audio effect, not an instrument");
+    CHECK (types[0]->manufacturerName == "McEastlandAudio", "made by McEastlandAudio");
+
+    for (double sr : { 44100.0, 48000.0, 96000.0 })
+    {
+        juce::String err;
+        auto inst = fm.createPluginInstance (*types[0], sr, 512, err);
+        CHECK (inst != nullptr, "instantiated at %.0f Hz %s", sr, err.toRawUTF8());
+        if (! inst) return 1;
+        juce::Array<juce::AudioProcessorParameter*> params;
+        for (auto* p : inst->getParameters()) if (! p->getName (64).startsWith ("MIDI CC")) params.add (p);
+        auto* go = find (*inst, "Go");
+        if (sr == 44100.0)
+        {
+            CHECK (params.size() >= 40 && params.size() < 90, "%d ELV8 parameters exposed to the host", params.size());
+            CHECK (inst->getName() == "ELV8", "name is ELV8");
+            CHECK (inst->acceptsMidi(), "takes MIDI, so a key or pad can fire GO");
+            CHECK (inst->getMainBusNumInputChannels() == 2 && inst->getMainBusNumOutputChannels() == 2, "stereo in, stereo out (%d in, %d out)",
+                   inst->getMainBusNumInputChannels(), inst->getMainBusNumOutputChannels());
+            CHECK (inst->getBusCount (true) == 2, "has a sidechain input (%d input buses)", inst->getBusCount (true));
+            CHECK (go != nullptr && find (*inst, "Length") != nullptr, "GO and LENGTH can be automated");
+            juce::String firstEight;
+            for (int i = 0; i < 8 && i < params.size(); ++i) firstEight << params[i]->getName (16) << (i < 7 ? ", " : "");
+            CHECK (firstEight == "Length, Riser, Sweep, Filter, Wash, Pitch, LFO, Mix", "the first eight parameters are the controller bank (%s)", firstEight.toRawUTF8());
+        }
+        if (go == nullptr) return 1;
+
+        inst->prepareToPlay (sr, 512);
+        {
+            bool ok = true;
+            const float silent = play (*inst, sr, 512, 0.5, false, &ok);
+            CHECK (ok && silent < 1.0e-5f, "%.0f Hz: silent with silence going in and no build (peak %g)", sr, silent);
+            const float peak = play (*inst, sr, 512, 2.0, true, &ok, 0.5);
+            CHECK (ok && peak > 0.05f && peak <= 1.0f, "%.0f Hz: your track passes through with no build (peak %.3f)", sr, peak);
+        }
+        inst->releaseResources();
+
+        // GO in a playing host builds, drops and goes quiet again, at several block sizes, with automation
+        for (int block : { 32, 441, 1024 })
+        {
+            inst->prepareToPlay (sr, block);
+            Head head; inst->setPlayHead (&head);
+            for (auto* p : params) p->setValueNotifyingHost (p->getDefaultValue());
+            find (*inst, "Length")->setValueNotifyingHost (0.25f);   // 2 bars
+            pump (20);
+            bool ok = true;
+            std::mt19937 rng ((unsigned) block);
+            const int goAt = (int) (0.3 * sr) / block, goOff = goAt + (int) (0.1 * sr) / block;
+            const float peak = play (*inst, sr, block, 6.0, false, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer&)
+            {
+                if (k == goAt) pressGo (go);
+                if (k == goOff) releaseGo (go);
+                if (k % 9 == 0)
+                {
+                    auto* p = params[(int) (rng() % (unsigned) params.size())];
+                    const auto nm = p->getName (64);
+                    if (p->isAutomatable() && ! nm.containsIgnoreCase ("put") && nm != "Bypass" && nm != "Go" && nm != "Trigger" && nm != "Loop" && nm != "Mode" && nm != "Length")
+                        p->setValue (std::uniform_real_distribution<float> (0, 1) (rng));
+                }
+            });
+            CHECK (ok && peak > 0.02f && peak <= kPeakLimit, "%.0f Hz / %d-sample blocks: GO builds into the drop, with automation (peak %.3f)", sr, block, peak);
+            for (auto* p : params) p->setValueNotifyingHost (p->getDefaultValue());
+            pump (20);
+            // GO waits for the next bar, so the 2-bar build lands about 5.6 s in; give the impact and tail time to ring out
+            const float after = play (*inst, sr, block, 7.0, false, &ok, 6.0, &head);
+            CHECK (ok && after < 1.0e-3f, "%.0f Hz / %d-sample blocks: quiet again once the build and its tail are over (peak %g)", sr, block, after);
+            inst->setPlayHead (nullptr);
+            inst->releaseResources();
+        }
+
+        // a mono track
+        {
+            juce::AudioProcessor::BusesLayout mono;
+            mono.inputBuses.add (juce::AudioChannelSet::mono());
+            mono.inputBuses.add (juce::AudioChannelSet::disabled());
+            mono.outputBuses.add (juce::AudioChannelSet::mono());
+            bool took = inst->setBusesLayout (mono);
+            if (! took) { mono.inputBuses.set (1, juce::AudioChannelSet::mono()); took = inst->setBusesLayout (mono); }
+            CHECK (took, "%.0f Hz: takes a mono track", sr);
+            if (took)
+            {
+                inst->prepareToPlay (sr, 512);
+                Head head; inst->setPlayHead (&head);
+                bool ok = true;
+                const float pk = play (*inst, sr, 512, 4.0, true, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer&)
+                { if (k == 10) pressGo (go); if (k == 20) releaseGo (go); });
+                CHECK (ok && pk > 0.05f && pk <= kPeakLimit, "%.0f Hz: a mono track builds too (peak %.3f)", sr, pk);
+                inst->setPlayHead (nullptr);
+                inst->releaseResources();
+            }
+            juce::AudioProcessor::BusesLayout stereo;
+            stereo.inputBuses.add (juce::AudioChannelSet::stereo());
+            stereo.inputBuses.add (juce::AudioChannelSet::stereo());
+            stereo.outputBuses.add (juce::AudioChannelSet::stereo());
+            if (! inst->setBusesLayout (stereo)) { stereo.inputBuses.set (1, juce::AudioChannelSet::disabled()); inst->setBusesLayout (stereo); }
+        }
+
+        if (sr == 48000.0)
+        {
+            for (auto* p : params) p->setValueNotifyingHost (p->getDefaultValue());
+            inst->prepareToPlay (sr, 512);
+
+            // MIDI NOTE mode: C1 fires the build, another key doesn't
+            {
+                Head head; inst->setPlayHead (&head);
+                applyState (*inst, { { "trigger", 1.0f }, { "trig_note", 36.0f }, { "length", 0.0f } });
+                bool ok = true;
+                const float wrong = play (*inst, sr, 512, 2.0, false, &ok, 0.0, &head, [] (int k, juce::MidiBuffer& m)
+                { if (k == 10) m.addEvent (juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100), 3); if (k == 14) m.addEvent (juce::MidiMessage::noteOff (1, 40), 0); });
+                CHECK (ok && wrong < 1.0e-4f, "MIDI NOTE: a key that isn't the GO key does nothing (peak %g)", wrong);
+                const float pk = play (*inst, sr, 512, 3.0, false, &ok, 0.0, &head, [] (int k, juce::MidiBuffer& m)
+                { if (k == 10) m.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), 3); if (k == 14) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
+                CHECK (ok && pk > 0.02f && pk <= kPeakLimit, "MIDI NOTE: C1 fires a build (peak %.3f)", pk);
+                applyState (*inst, {});
+                play (*inst, sr, 512, 3.0, false, nullptr, 0.0, &head);
+                inst->setPlayHead (nullptr);
+            }
+
+            // every factory preset builds: loaded the way a saved set would bring it back, then GO
+            {
+                int good = 0, total = 0, drums = 0; juce::String bad;
+                for (const auto& fp : elv8::factoryPresets())
+                {
+                    ++total;
+                    for (auto& kv : fp.values) if ((kv.first == "kick_on" || kv.first == "snare_on") && kv.second > 0.5f) { ++drums; break; }
+                    applyState (*inst, fp.values);
+                    Head head; inst->setPlayHead (&head);
+                    bool ok = true;
+                    // 1 bar at 128 BPM is 1.875 s, so 16 bars is 30 s; play past the drop of the longest
+                    const float pk = play (*inst, sr, 512, 34.0, true, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer&)
+                    { if (k == 5) pressGo (go); if (k == 12) releaseGo (go); });
+                    inst->setPlayHead (nullptr);
+                    if (ok && pk > 0.05f && pk <= kPeakLimit) ++good;
+                    else bad << fp.name << " (" << juce::String (pk, 3) << ") ";
+                    std::printf ("    %-20s peak %.3f\n", fp.name, pk);
+                }
+                CHECK (total >= 15 && good == total, "all %d factory presets build cleanly %s", total, bad.toRawUTF8());
+                CHECK (drums >= 5, "%d factory presets use the drum roll", drums);
+                applyState (*inst, {});
+            }
+
+            // state round trip (what a DAW saves in a set)
+            for (auto* p : params)
+                if (p->isAutomatable() && p != go)
+                    p->setValueNotifyingHost ((p->isBoolean() || p->getNumSteps() == 2) ? 1.0f : 0.37f);
+            pump (200);
+            play (*inst, sr, 512, 0.05, false);
+            juce::MemoryBlock state; inst->getStateInformation (state);
+            inst->setStateInformation (state.getData(), (int) state.getSize());   // lets choices settle on their steps
+            pump (200);
+            std::vector<float> saved; for (auto* p : params) saved.push_back (p->getValue());
+            for (auto* p : params) if (p->isAutomatable() && p != go) p->setValueNotifyingHost ((p->isBoolean() || p->getNumSteps() == 2) ? 0.0f : 0.9f);
+            pump (200);
+            inst->setStateInformation (state.getData(), (int) state.getSize());
+            pump (200);
+            float maxDiff = 0; int checked = 0;
+            for (int i = 0; i < params.size(); ++i)
+            {
+                const float d = std::abs (params[i]->getValue() - saved[(size_t) i]);
+                if (d > 1.0e-3f) std::printf ("    differs: %s (%g vs %g)\n", params[i]->getName (64).toRawUTF8(), params[i]->getValue(), saved[(size_t) i]);
+                maxDiff = std::max (maxDiff, d);
+                if (std::abs (saved[(size_t) i] - 0.9f) > 1.0e-3f) ++checked;
+            }
+            CHECK (maxDiff < 1.0e-3f && checked >= 30, "save and reload restores every parameter (max diff %g, %d checked, %zu bytes)", maxDiff, checked, state.getSize());
+
+            // GO is a moment: a session saved mid-build opens with no build under way
+            {
+                pressGo (go);
+                pump (20);
+                juce::MemoryBlock s; inst->getStateInformation (s);
+                auto ws = unwrap (s);
+                bool goZero = false;
+                if (ws.plugin != nullptr)
+                    for (auto* e : ws.plugin->getChildIterator())
+                        if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == "go") goZero = e->getDoubleAttribute ("value") < 0.5;
+                CHECK (ws.plugin != nullptr && ws.plugin->hasTagName ("ELV8"), "ELV8's own state is readable XML inside the VST3 state");
+                CHECK (goZero, "a session saved mid-build stores GO as off");
+                releaseGo (go);
+            }
+
+            for (auto* p : params) p->setValueNotifyingHost (p->getDefaultValue());
+            pump (100);
+
+            // editor opens, resizes and closes while audio runs
+            std::unique_ptr<juce::AudioProcessorEditor> ed (inst->createEditorIfNeeded());
+            CHECK (ed != nullptr && std::abs (ed->getWidth() - 900) <= 2 && std::abs (ed->getHeight() - 853) <= 2, "editor opens at 900 x 853 (%d x %d)",
+                   ed ? ed->getWidth() : 0, ed ? ed->getHeight() : 0);
+            if (ed)
+            {
+                Head head; inst->setPlayHead (&head);
+                play (*inst, sr, 512, 3.0, true, nullptr, 0.0, &head, [&] (int k, juce::MidiBuffer&)
+                { if (k == 3) pressGo (go); if (k == 8) releaseGo (go); if (k % 4 == 0) pump (10); });
+                ed->setSize (700, 664); pump (200);
+                CHECK (std::abs (ed->getHeight() - 664) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
+                ed->setSize (1500, 1422); pump (200);
+                inst->setPlayHead (nullptr);
+                ed.reset();
+            }
+            inst->releaseResources();
+        }
+        inst.reset();
+        pump (50);
+    }
+    std::printf ("\n%d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

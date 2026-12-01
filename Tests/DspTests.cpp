@@ -1,0 +1,461 @@
+// ELV8 - sound engine tests. Run: ./Elv8DspTests  (exit code 0 = all passed)
+#include "dsp/Engine.h"
+#include <cstdio>
+#include <random>
+
+// the tests compare floats exactly on purpose: "untouched" means bit-exact
+JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wfloat-equal")
+
+using namespace elv8;
+
+static int failures = 0, checks = 0;
+#define CHECK(cond, ...) do { ++checks; if (! (cond)) { ++failures; std::printf ("  FAIL: " __VA_ARGS__); std::printf ("   [line %d]\n", __LINE__); } else { std::printf ("  ok: " __VA_ARGS__); std::printf ("\n"); } } while (0)
+
+// ---- a synthetic loop: kick, snare, hats and a chord, 120 bpm
+static juce::AudioBuffer<float> makeLoop (double sr, double seconds)
+{
+    const int n = (int) (sr * seconds);
+    juce::AudioBuffer<float> b (2, n);
+    b.clear();
+    std::mt19937 rng (7);
+    std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+    const int beat = (int) (sr * 0.5);
+    for (int start = 0; start < n; start += beat / 2)
+    {
+        const int step = start / (beat / 2);
+        for (int i = 0; i < (int) (sr * 0.4) && start + i < n; ++i)
+        {
+            const float t = (float) i / (float) sr;
+            float s = 0.0f;
+            if (step % 4 == 0) s += 0.7f * std::sin (kTwoPi * 55.0f * (1.0f + 2.0f * std::exp (-t / 0.03f)) * t) * std::exp (-t / 0.18f);
+            if (step % 4 == 2 && t < 0.2f) s += 0.4f * u (rng) * std::exp (-t / 0.06f);
+            if (t < 0.04f) s += 0.12f * u (rng) * std::exp (-t / 0.01f);
+            b.addSample (0, start + i, s); b.addSample (1, start + i, s * 0.95f);
+        }
+    }
+    for (int i = 0; i < n; ++i)
+    {
+        const float t = (float) i / (float) sr;
+        const float pad = 0.08f * (std::sin (kTwoPi * 220.0f * t) + std::sin (kTwoPi * 277.2f * t) + std::sin (kTwoPi * 329.6f * t));
+        b.addSample (0, i, pad); b.addSample (1, i, pad);
+    }
+    return b;
+}
+
+struct Run
+{
+    double sr = 48000.0;
+    int block = 512;
+    Transport t;
+    Run() { t.hasHost = true; t.playing = true; t.bpm = 120.0; t.ppq = 0.0; }
+};
+
+/** What a test may change before each block. */
+struct BlockCtx
+{
+    EngineParams& p;
+    Transport& t;
+    Triggers& trig;
+    const juce::AudioBuffer<float>*& sidechain;
+    int pos, len;
+};
+
+/** Renders `in` through a fresh engine. onBlock may change the settings between blocks. */
+template <typename F>
+static juce::AudioBuffer<float> render (Engine& e, const juce::AudioBuffer<float>& in, EngineParams p, Run run, F&& onBlock)
+{
+    e.prepare (run.sr, run.block);
+    juce::AudioBuffer<float> out (in);
+    const double qps = run.t.bpm / 60.0 / run.sr;
+    for (int pos = 0; pos < out.getNumSamples(); pos += run.block)
+    {
+        const int len = std::min (run.block, out.getNumSamples() - pos);
+        juce::AudioBuffer<float> view (out.getArrayOfWritePointers(), out.getNumChannels(), pos, len);
+        Transport t = run.t;
+        t.ppq = run.t.ppq + pos * qps;
+        Triggers trig;
+        const juce::AudioBuffer<float>* sc = nullptr;
+        BlockCtx ctx { p, t, trig, sc, pos, len };
+        onBlock (ctx);
+        e.process (view, sc, p, t, trig);
+    }
+    return out;
+}
+static juce::AudioBuffer<float> render (Engine& e, const juce::AudioBuffer<float>& in, const EngineParams& p, Run run = {})
+{
+    return render (e, in, p, run, [] (BlockCtx&) {});
+}
+
+static float maxDiff (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, int from = 0, int to = -1)
+{
+    if (to < 0) to = a.getNumSamples();
+    float m = 0.0f;
+    for (int c = 0; c < a.getNumChannels(); ++c)
+        for (int i = from; i < to; ++i) m = std::max (m, std::abs (a.getSample (c, i) - b.getSample (c, i)));
+    return m;
+}
+static bool allFinite (const juce::AudioBuffer<float>& b)
+{
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = 0; i < b.getNumSamples(); ++i) if (! std::isfinite (b.getSample (c, i))) return false;
+    return true;
+}
+static float rms (const juce::AudioBuffer<float>& b, int from, int to)
+{
+    double s = 0.0; int n = 0;
+    for (int c = 0; c < b.getNumChannels(); ++c)
+        for (int i = from; i < to; ++i) { s += (double) b.getSample (c, i) * b.getSample (c, i); ++n; }
+    return n > 0 ? (float) std::sqrt (s / n) : 0.0f;
+}
+
+/** Settings with every sound off, so only the build clock and the track motion are left. */
+static EngineParams quiet()
+{
+    EngineParams p;
+    p.riserType = { 0, 0, 0 }; p.sweepType = { 0, 0, 0 }; p.impact = 0;
+    p.filter = 0.0f; p.wash = 0.0f; p.pitchSt = 0.0f; p.lfoDepth = 0.0f;
+    return p;
+}
+
+/** Presses GO for the first `blocks` blocks from block `from`, then lets go. */
+static auto goAt (int fromSample, int blockSize)
+{
+    return [fromSample, blockSize] (BlockCtx& c) { c.p.go = c.pos >= fromSample && c.pos < fromSample + blockSize * 2; };
+}
+
+int main()
+{
+    const double sr = 48000.0;
+    const auto loop = makeLoop (sr, 14.0);   // 28 quarters at 120 bpm
+    const double spq = sr * 0.5;             // samples per quarter
+
+    std::printf ("Idle and pass-through\n");
+    {
+        Engine e;
+        auto out = render (e, loop, EngineParams());
+        CHECK (maxDiff (out, loop) == 0.0f, "with no build running, every sample comes out exactly as it went in");
+        CHECK (e.dropCount.load() == 0, "nothing drops on its own");
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        auto out = render (e, loop, p, Run(), goAt (0, 512));
+        CHECK (e.dropCount.load() == 1, "a build with every sound off still drops");
+        CHECK (maxDiff (out, loop) == 0.0f, "with FILTER, WASH, PITCH and every sound at 0, a build leaves the track untouched");
+    }
+    {
+        Engine e;
+        EngineParams p; p.mix = 0.0f;
+        auto out = render (e, loop, p, Run(), goAt (0, 512));
+        CHECK (maxDiff (out, loop) == 0.0f, "MIX at 0 leaves the track untouched, even during a build");
+    }
+
+    std::printf ("Build clock\n");
+    {
+        Engine e;
+        auto p = quiet();
+        render (e, loop, p, Run(), goAt (0, 512));
+        const double want = 16.0;   // 4 bars of 4/4
+        CHECK (std::abs (e.lastDropPpq() - want) < 1.5 / spq, "GO on the bar lands the drop exactly 4 bars later (at %.5f quarters)", e.lastDropPpq());
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        const int late = (int) (0.1 * spq);   // GO a little after the bar line
+        Run run; run.block = 64;
+        render (e, loop, p, run, [late] (BlockCtx& c) { c.p.go = c.pos >= late && c.pos < late + 256; });
+        CHECK (std::abs (e.lastDropPpq() - 16.0) < 1.5 / spq, "GO a moment after the bar still starts from that bar (drop at %.4f)", e.lastDropPpq());
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        const int at = (int) (1.0 * spq);
+        Run run; run.block = 64;
+        render (e, loop, p, run, [at] (BlockCtx& c) { c.p.go = c.pos >= at && c.pos < at + 256; });
+        CHECK (std::abs (e.lastDropPpq() - 20.0) < 1.5 / spq, "GO on beat 2 waits for the next bar (drop at %.4f)", e.lastDropPpq());
+    }
+    {
+        Engine e;
+        auto p = quiet(); p.onBar = false;
+        const int at = (int) (1.0 * spq);
+        Run run; run.block = 64;
+        render (e, loop, p, run, [at] (BlockCtx& c) { c.p.go = c.pos >= at && c.pos < at + 256; });
+        CHECK (std::abs (e.lastDropPpq() - 17.0) < 70.0 / spq, "ON BAR off starts the build the moment you fire it (drop at %.4f)", e.lastDropPpq());
+    }
+    for (int bs : { 1, 7, 64, 333, 2048 })
+    {
+        Engine e;
+        auto p = quiet();
+        Run run; run.block = bs;
+        render (e, loop, p, run, [bs] (BlockCtx& c) { c.p.go = c.pos < std::max (bs * 2, 256); });
+        CHECK (e.dropCount.load() == 1 && std::abs (e.lastDropPpq() - 16.0) < 1.5 / spq, "block size %d: one drop, on the bar", bs);
+    }
+    {
+        Engine e;
+        auto p = quiet(); p.lengthIndex = 0;   // 1 bar
+        render (e, loop, p, Run(), goAt (0, 512));
+        CHECK (std::abs (e.lastDropPpq() - 4.0) < 1.5 / spq, "LENGTH 1 BAR drops after one bar");
+    }
+    {
+        Engine e;
+        auto p = quiet(); p.loop = true; p.lengthIndex = 0;
+        render (e, loop, p, Run(), goAt (0, 512));
+        CHECK (e.dropCount.load() == 6, "LOOP keeps building and dropping every bar (%d drops in 7 bars)", e.dropCount.load());
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        const int again = (int) (6.0 * spq);
+        render (e, loop, p, Run(), [again] (BlockCtx& c) { c.p.go = c.pos < 1024 || (c.pos >= again && c.pos < again + 1024); });
+        CHECK (e.dropCount.load() == 0, "pressing GO again during a build stops it");
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        const int jump = (int) (6.0 * spq);
+        render (e, loop, p, Run(), [jump] (BlockCtx& c)
+        {
+            c.p.go = c.pos < 1024;
+            if (c.pos >= jump) c.t.ppq += 32.0;   // the song jumps ahead
+        });
+        CHECK (e.dropCount.load() == 0, "a song jump cancels the build, so no drop lands in the wrong place");
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        Run run; run.t.hasHost = false; run.t.playing = false;
+        render (e, loop, p, run, goAt (0, 512));
+        CHECK (e.dropCount.load() == 1, "with no host clock (the standalone app) GO still builds and drops");
+    }
+
+    std::printf ("Triggers\n");
+    {
+        Engine e;
+        auto p = quiet(); p.trigger = 1;
+        render (e, loop, p, Run(), [] (BlockCtx& c) { if (c.pos == 0) c.trig.add (10); });
+        CHECK (e.dropCount.load() == 1 && std::abs (e.lastDropPpq() - 16.0) < 1.5 / spq, "MIDI NOTE: a key fires the build");
+    }
+    {
+        Engine e;
+        auto p = quiet(); p.trigger = 0;
+        render (e, loop, p, Run(), [] (BlockCtx& c) { if (c.pos == 0) c.trig.add (10); });
+        CHECK (e.dropCount.load() == 0, "GO BUTTON: keys are ignored");
+    }
+    {
+        // a kick on the sidechain from 1 second in, every beat
+        juce::AudioBuffer<float> kick (2, loop.getNumSamples());
+        kick.clear();
+        for (int s = (int) sr; s < kick.getNumSamples(); s += (int) spq)
+            for (int i = 0; i < 2000 && s + i < kick.getNumSamples(); ++i)
+            {
+                const float v = 0.8f * std::sin (kTwoPi * 60.0f * (float) i / (float) sr) * std::exp (-(float) i / 2000.0f);
+                kick.setSample (0, s + i, v); kick.setSample (1, s + i, v);
+            }
+        for (int trig : { 2, 0 })
+        {
+            Engine e;
+            auto p = quiet(); p.trigger = trig;
+            juce::AudioBuffer<float> scView;
+            render (e, loop, p, Run(), [&] (BlockCtx& c)
+            {
+                scView.setDataToReferTo (kick.getArrayOfWritePointers(), 2, c.pos, c.len);
+                c.sidechain = &scView;
+            });
+            if (trig == 2)
+                CHECK (e.dropCount.load() == 1 && std::abs (e.lastDropPpq() - 20.0) < 1.5 / spq,
+                       "SIDECHAIN: the first kick fires one build on the next bar, and the kicks during it don't stop it (drop at %.3f)", e.lastDropPpq());
+            else
+                CHECK (e.dropCount.load() == 0, "GO BUTTON: the sidechain is ignored");
+        }
+    }
+
+    std::printf ("Fall mode\n");
+    {
+        Engine e;
+        auto p = quiet(); p.mode = 1; p.filter = 0.8f; p.impact = 1;
+        float firstMotion = -1.0f, lastMotion = -1.0f;
+        int firstDrops = -1;
+        render (e, loop, p, Run(), [&] (BlockCtx& c)
+        {
+            c.p.go = c.pos < 1024;
+            if (c.pos == 1024 * 4) { firstMotion = e.motion.load(); firstDrops = e.dropCount.load(); }
+            if (c.pos == (int) (15.5 * spq) / 512 * 512) lastMotion = e.motion.load();
+        });
+        CHECK (firstDrops == 1, "FALL hits the impact at the start");
+        CHECK (firstMotion > 0.9f, "FALL starts with the track fully moved (%.2f)", firstMotion);
+        CHECK (lastMotion >= 0.0f && lastMotion < 0.1f, "and ends with it back to normal (%.3f)", lastMotion);
+        CHECK (e.buildState.load() == 0, "then goes idle");
+    }
+
+    std::printf ("Sounds\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 9.0));
+        silence.clear();
+        auto check = [&] (const char* what, int index, const std::function<void (EngineParams&)>& set)
+        {
+            Engine e;
+            auto p = quiet();
+            set (p);
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            const float level = rms (out, (int) (sr * 4.0), (int) (sr * 8.0));
+            CHECK (allFinite (out) && level > 1.0e-4f && out.getMagnitude (0, out.getNumSamples()) < 4.0f,
+                   "%s %d plays and stays in range (rms %.4f, peak %.2f)", what, index, level, out.getMagnitude (0, out.getNumSamples()));
+        };
+        for (int s = 1; s <= kNumRiserSounds; ++s)
+            check (riserNames()[(size_t) s - 1].c_str(), s, [s] (EngineParams& p) { p.riserType = { s, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 }; });
+        for (int s = 1; s <= kNumSweepSounds; ++s)
+            check (sweepNames()[(size_t) s - 1].c_str(), s, [s] (EngineParams& p) { p.sweepType = { s, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; p.sweepStart = { 0, 0, 0 }; });
+        for (int s = 1; s <= 4; ++s)
+        {
+            Engine e;
+            auto p = quiet(); p.impact = s; p.lengthIndex = 0;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            const float level = rms (out, (int) (sr * 2.0), (int) (sr * 2.5));
+            CHECK (allFinite (out) && level > 1.0e-3f, "impact %d hits on the drop (rms %.4f)", s, level);
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.sweepType = { 4, 0, 0 }; p.sweepStart = { 4, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; p.lengthIndex = 0;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, 0, (int) (sr * 1.9)) == 0.0f && rms (out, (int) (sr * 2.05), (int) (sr * 3.5)) > 1.0e-3f,
+                   "a sweep set to DROP stays quiet during the build and plays after the drop");
+        }
+        {
+            Engine e;
+            auto p = quiet(); p.riserType = { 1, 0, 0 }; p.riserStart = { 2, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 };
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (rms (out, 0, (int) (sr * 3.9)) == 0.0f && rms (out, (int) (sr * 5.0), (int) (sr * 7.9)) > 1.0e-3f,
+                   "a riser set to start at 1/2 comes in half way through the build");
+        }
+    }
+
+    std::printf ("Drum roll\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 10.0));
+        silence.clear();
+        const int dropAt = (int) (sr * 8.0);   // 4 bars at 120 bpm
+        for (int k = 0; k < 2; ++k)
+            for (int s = 0; s < 4; ++s)
+            {
+                Engine e;
+                auto p = quiet();
+                auto& d = k == 0 ? p.kick : p.snare;
+                d.on = true; d.sound = s; d.start = 0; d.level = 1.0f;
+                auto out = render (e, silence, p, Run(), goAt (0, 512));
+                const float level = rms (out, (int) (sr * 1.0), (int) (sr * 7.9));
+                CHECK (allFinite (out) && level > 1.0e-3f && out.getMagnitude (0, out.getNumSamples()) < 4.0f,
+                       "%s sound %d plays and stays in range (rms %.4f)", k == 0 ? "kick" : "snare", s, level);
+                CHECK (rms (out, dropAt + (int) (sr * 0.05), out.getNumSamples()) == 0.0f && rms (out, dropAt + (int) (sr * 0.005), dropAt + (int) (sr * 0.05)) < 0.05f * level,
+                       "%s sound %d stops dead on the drop (%.5f just after, %.6f later)", k == 0 ? "kick" : "snare", s, rms (out, dropAt + (int) (sr * 0.005), dropAt + (int) (sr * 0.05)), rms (out, dropAt + (int) (sr * 0.05), out.getNumSamples()));
+            }
+
+        // hits speed up and land on the grid (STEPS)
+        for (int rateIndex = 0; rateIndex < 4; ++rateIndex)
+        {
+            Engine e;
+            auto p = quiet(); p.kick.on = true; p.kick.start = 0; p.kick.rate = rateIndex; p.rollCurve = 0;
+            Run run; run.block = 32;
+            int firstHalf = 0, lastQuarter = 0, offGrid = 0, prev = 0;
+            render (e, silence, p, run, [&] (BlockCtx& c)
+            {
+                goAt (0, 32) (c);
+                const int h = e.kickHits.load();
+                if (h != prev)
+                {
+                    const int pos = c.pos - 32;   // the hit fell in the block before
+                    const int grid = (int) (spq / 8.0);
+                    const int m = ((pos % grid) + grid) % grid;
+                    if (m > 64 && m < grid - 64) ++offGrid;
+                    if (pos < dropAt / 2) firstHalf += h - prev;
+                    else if (pos >= dropAt * 3 / 4 && pos < dropAt) lastQuarter += h - prev;
+                    prev = h;
+                }
+            });
+            CHECK (lastQuarter > firstHalf / 2 * 1, "kick rate %d speeds up (first half %d hits, last quarter %d)", rateIndex, firstHalf, lastQuarter);
+            CHECK (offGrid == 0, "kick rate %d hits land on the beat grid (%d off)", rateIndex, offGrid);
+        }
+
+        // SMOOTH still speeds up
+        {
+            Engine e;
+            auto p = quiet(); p.snare.on = true; p.snare.start = 0; p.snare.rate = 1; p.rollCurve = 1;
+            int early = 0, late = 0, prev = 0;
+            render (e, silence, p, Run(), [&] (BlockCtx& c)
+            {
+                goAt (0, 512) (c);
+                const int h = e.snareHits.load();
+                if (c.pos < (int) (sr * 2.0)) early += h - prev; else if (c.pos >= (int) (sr * 6.0) && c.pos < dropAt) late += h - prev;
+                prev = h;
+            });
+            CHECK (late > early * 3, "SMOOTH snare roll speeds up (first 2 s %d hits, last 2 s %d)", early, late);
+        }
+
+        // start fraction: a snare at 1/2 waits for half the build
+        {
+            Engine e;
+            auto p = quiet(); p.snare.on = true; p.snare.start = 2;
+            int beforeHalf = -1;
+            auto out = render (e, silence, p, Run(), [&] (BlockCtx& c)
+            {
+                goAt (0, 512) (c);
+                if (c.pos == (int) (sr * 3.9) / 512 * 512) beforeHalf = e.snareHits.load();
+            });
+            CHECK (beforeHalf == 0 && rms (out, 0, (int) (sr * 3.9)) == 0.0f && rms (out, (int) (sr * 4.1), (int) (sr * 7.9)) > 1.0e-3f,
+                   "a snare set to start at 1/2 comes in half way through the build");
+        }
+
+        // FALL: the roll slows down and fades after the impact
+        {
+            Engine e;
+            auto p = quiet(); p.mode = 1; p.kick.on = true; p.kick.start = 0;
+            auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (allFinite (out) && rms (out, 0, (int) (sr * 2.0)) > rms (out, (int) (sr * 6.0), (int) (sr * 7.9)),
+                   "in FALL the roll starts busy and thins out");
+        }
+
+        // drums mix under the track and stay finite at 44.1 and 96 kHz with everything on
+        for (double rate : { 44100.0, 96000.0 })
+        {
+            Engine e;
+            EngineParams p; p.kick.on = true; p.snare.on = true; p.rollPitchSt = 7.0f; p.rollFilter = 1.0f;
+            Run run; run.sr = rate;
+            auto in = makeLoop (rate, 10.0);
+            auto out = render (e, in, p, run, goAt (0, 512));
+            CHECK (allFinite (out) && e.dropCount.load() == 1 && e.kickHits.load() > 20 && e.snareHits.load() > 20,
+                   "%.0f Hz: kick and snare roll with the whole build (%d / %d hits)", rate, e.kickHits.load(), e.snareHits.load());
+        }
+    }
+
+    std::printf ("Track motion\n");
+    {
+        Engine e;
+        auto p = quiet(); p.filter = 1.0f; p.wash = 0.6f; p.pitchSt = 7.0f; p.lfoDepth = 0.8f;
+        auto out = render (e, loop, p, Run(), goAt (0, 512));
+        CHECK (allFinite (out), "FILTER, WASH, PITCH and the LFO all together stay finite");
+        CHECK (maxDiff (out, loop, 0, (int) (spq * 0.25)) < 0.05f, "at the very start of the build the track is barely touched");
+        CHECK (maxDiff (out, loop, (int) (spq * 10), (int) (spq * 15)) > 0.05f, "deep in the build the track is clearly moved");
+    }
+    {
+        Engine e;
+        auto p = quiet();
+        juce::AudioBuffer<float> mono (1, loop.getNumSamples());
+        mono.copyFrom (0, 0, loop, 0, 0, loop.getNumSamples());
+        p.riserType = { 1, 2, 0 }; p.filter = 0.5f;
+        auto out = render (e, mono, p, Run(), goAt (0, 512));
+        CHECK (allFinite (out) && out.getNumChannels() == 1, "a mono track works");
+    }
+    {
+        for (double rate : { 44100.0, 96000.0 })
+        {
+            Engine e;
+            EngineParams p; p.filter = 0.7f; p.wash = 0.5f; p.pitchSt = 5.0f; p.lfoDepth = 0.5f;
+            Run run; run.sr = rate;
+            auto in = makeLoop (rate, 10.0);
+            auto out = render (e, in, p, run, goAt (0, 512));
+            CHECK (allFinite (out) && e.dropCount.load() == 1, "%.0f Hz: builds, drops and stays finite", rate);
+        }
+    }
+
+    std::printf ("\n%d checks, %d failed\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

@@ -1,0 +1,182 @@
+name: Build ELV8
+
+# Builds cost GitHub Actions minutes. On a free account a private repository gets 2,000 minutes a month,
+# and macOS minutes count ten times (Windows twice). So:
+#   - every push to main runs only the quick Linux build and tests;
+#   - the Mac and Windows installers are built when you press "Run workflow" on the Actions tab,
+#     or when you push a version tag such as v0.1.0, which also makes a GitHub Release with both installers.
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_pluginval:
+        description: Also check the VST3 with pluginval (Tracktion's free plugin validator)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  BUILD_TYPE: Release
+
+jobs:
+  linux-test:
+    name: Linux build and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb libasound2-dev libjack-jackd2-dev \
+            libfreetype-dev libfontconfig1-dev libx11-dev libxcomposite-dev libxcursor-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxrender-dev libgl1-mesa-dev
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$BUILD_TYPE
+      - name: Build
+        run: cmake --build build
+      - name: Sound tests
+        run: ./build/Elv8DspTests_artefacts/$BUILD_TYPE/Elv8DspTests
+      - name: Load the VST3 like a DAW does
+        run: xvfb-run -a ./build/Elv8HostTest_artefacts/$BUILD_TYPE/Elv8HostTest build/ELV8_artefacts/$BUILD_TYPE/VST3/ELV8.vst3
+      - name: pluginval (third-party plugin validator by Tracktion)
+        if: github.event_name == 'workflow_dispatch' && inputs.run_pluginval
+        run: |
+          curl -sSL -o pluginval.zip https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Linux.zip
+          unzip -q pluginval.zip
+          xvfb-run -a ./pluginval --strictness-level 5 --validate-in-process --skip-gui-tests \
+            build/ELV8_artefacts/$BUILD_TYPE/VST3/ELV8.vst3
+
+  macos:
+    name: macOS installer (.pkg, Apple Silicon and Intel)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    env:
+      HAS_MAC_CERTS: ${{ secrets.MAC_CERTS_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$BUILD_TYPE
+          -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - name: Build
+        run: cmake --build build
+      - name: Sound tests
+        run: ./build/Elv8DspTests_artefacts/$BUILD_TYPE/Elv8DspTests
+      - name: Check the Audio Unit with Apple's validator
+        continue-on-error: true
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R build/ELV8_artefacts/$BUILD_TYPE/AU/ELV8.component ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aumf Elv8 McEm
+      # Signing runs only when the repository has these secrets. Without them the
+      # installer is unsigned, which is fine for testing on your own Mac.
+      - name: Import signing certificates
+        if: env.HAS_MAC_CERTS == 'true'
+        env:
+          MAC_CERTS_P12: ${{ secrets.MAC_CERTS_P12 }}
+          MAC_CERTS_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+        run: |
+          echo "$MAC_CERTS_P12" | base64 --decode > certs.p12
+          security create-keychain -p ci build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import certs.p12 -k build.keychain -P "$MAC_CERTS_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
+          rm certs.p12
+      - name: Store notarization login
+        if: env.HAS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: xcrun notarytool store-credentials elv8-notary --apple-id "$APPLE_ID" --password "$APPLE_APP_PASSWORD" --team-id "$APPLE_TEAM_ID"
+      - name: Build the installer
+        env:
+          ELV8_APP_SIGN_ID: ${{ secrets.MAC_APP_SIGN_ID }}
+          ELV8_INSTALLER_SIGN_ID: ${{ secrets.MAC_INSTALLER_SIGN_ID }}
+          ELV8_NOTARY_PROFILE: ${{ env.HAS_NOTARY == 'true' && 'elv8-notary' || '' }}
+        run: |
+          VERSION=$(sed -n 's/^project(ELV8 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          installer/mac/build_pkg.sh build "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ELV8-mac
+          path: build/installer/ELV8-*-mac.pkg
+          retention-days: 30
+
+  windows:
+    name: Windows installer (.exe, 64-bit)
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2022
+    env:
+      HAS_WIN_CERT: ${{ secrets.WIN_CERT_PFX != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+      - name: Build
+        run: cmake --build build --config Release
+      - name: Sound tests
+        run: .\build\Elv8DspTests_artefacts\Release\Elv8DspTests.exe
+      - name: Sign the plugin and app
+        if: env.HAS_WIN_CERT == 'true'
+        shell: pwsh
+        env:
+          WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WIN_CERT_PFX))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          & $signtool.FullName sign /f cert.pfx /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 `
+            "build\ELV8_artefacts\Release\VST3\ELV8.vst3\Contents\x86_64-win\ELV8.vst3" `
+            "build\ELV8_artefacts\Release\Standalone\ELV8.exe"
+          Remove-Item cert.pfx
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(ELV8 VERSION ([0-9.]+)').Matches[0].Groups[1].Value
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyVersion=$version" "/DBuildDir=$PWD\build" installer\windows\ELV8.iss
+      - name: Sign the installer
+        if: env.HAS_WIN_CERT == 'true'
+        shell: pwsh
+        env:
+          WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+          WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
+        run: |
+          [IO.File]::WriteAllBytes("cert.pfx", [Convert]::FromBase64String($env:WIN_CERT_PFX))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Select-Object -Last 1
+          Get-ChildItem build\installer\ELV8-*-windows.exe | ForEach-Object {
+            & $signtool.FullName sign /f cert.pfx /p $env:WIN_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName }
+          Remove-Item cert.pfx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ELV8-windows
+          path: build/installer/ELV8-*-windows.exe
+          retention-days: 30
+
+  release:
+    name: GitHub Release with both installers
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [ macos, windows ]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: installers
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" installers/* --repo "$GITHUB_REPOSITORY" \
+            --title "ELV8 ${GITHUB_REF_NAME#v}" \
+            --notes "Mac: ELV8-*-mac.pkg (Apple Silicon and Intel). Windows: ELV8-*-windows.exe (64-bit). See INSTALL.md for first-time install steps."
