@@ -43,6 +43,8 @@ jobs:
         run: ./build/Elv8DspTests_artefacts/$BUILD_TYPE/Elv8DspTests
       - name: Load the VST3 like a DAW does
         run: xvfb-run -a ./build/Elv8HostTest_artefacts/$BUILD_TYPE/Elv8HostTest build/ELV8_artefacts/$BUILD_TYPE/VST3/ELV8.vst3
+      - name: The About splash opens from the logo
+        run: xvfb-run -a ./build/Elv8AboutTest_artefacts/$BUILD_TYPE/Elv8AboutTest
       - name: pluginval (third-party plugin validator by Tracktion)
         if: github.event_name == 'workflow_dispatch' && inputs.run_pluginval
         run: |

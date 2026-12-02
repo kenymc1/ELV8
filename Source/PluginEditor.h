@@ -5,6 +5,7 @@
 #include "gui/Display.h"
 #include "gui/Panels.h"
 #include "gui/PresetBar.h"
+#include "gui/AboutSplash.h"
 
 /** ELV8's window. Everything sits on a 1000 x 1008 board that scales with the window. */
 class Elv8AudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer, private elv8::ui::LearnHost
@@ -35,6 +36,7 @@ private:
     };
 
     void paintBoard (juce::Graphics&);
+    mcea::AboutInfo makeAboutInfo();
     void timerCallback() override;
     juce::String hoverText() const;
     void learnMenu (const std::string& paramId, juce::Component& target) override;
@@ -54,6 +56,8 @@ private:
     elv8::ui::ControllerPanel controller;
     elv8::ui::LockButton buildLock;
     LearnOverlay overlay { *this };
+    mcea::LogoHotspot logoHotspot;
+    std::unique_ptr<mcea::AboutSplash> about;
     juce::TooltipWindow tooltips { nullptr, 900 };
 
     juce::String info, tempoText, sigText;

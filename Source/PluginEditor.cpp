@@ -42,6 +42,15 @@ Elv8AudioProcessorEditor::Elv8AudioProcessorEditor (Elv8AudioProcessor& p)
     controller.setBounds (566, 810, 418, 132);
     overlay.setBounds (0, 0, designW, designH);
 
+    // the ELV8 logo opens About: the version, and how to use ELV8 with a MIDI controller
+    logoHotspot.setTooltip ("About ELV8: the version, and how to use ELV8 with a MIDI controller.");
+    logoHotspot.onClick = [this] { if (about != nullptr) about->show(); };
+    logoHotspot.setBounds (16, 6, 214, 70);
+    board.addAndMakeVisible (logoHotspot);
+    about = std::make_unique<mcea::AboutSplash> (makeAboutInfo());
+    about->setBounds (0, 0, designW, designH);
+    board.addChildComponent (*about);
+
     setResizable (true, true);
     setResizeLimits (designW * 5 / 10, designH * 5 / 10, designW * 2, designH * 2);
     getConstrainer()->setFixedAspectRatio ((double) designW / designH);
@@ -168,6 +177,40 @@ void Elv8AudioProcessorEditor::LearnOverlay::paint (juce::Graphics& g)
             text (g, tr.getCentreX(), tr.getY() + 1.5f, tag, col::onInk, 6.5f, W::bold, 0, 0.6f);
         }
     }
+}
+
+mcea::AboutInfo Elv8AudioProcessorEditor::makeAboutInfo()
+{
+    mcea::AboutInfo i;
+    i.name = "ELV8";
+    i.tagline = "Build-to-the-drop engine";
+    i.version = JucePlugin_VersionString;
+    // the logo as it sits at the top left (the word, its level bars and ELEVATE), centred in the card
+    i.drawLogo = [] (juce::Graphics& g, juce::Rectangle<float> box)
+    {
+        const juce::Rectangle<float> logo (22.0f, 12.0f, 176.0f, 58.0f);
+        juce::Graphics::ScopedSaveState s (g);
+        g.addTransform (juce::AffineTransform::translation (box.getCentreX() - logo.getCentreX(), box.getCentreY() - logo.getCentreY()));
+        drawWordmark (g, 24.0f, 14.0f, 38.0f);
+        text (g, 25.0f, 60.0f, "ELEVATE", col::label, 7.5f, W::bold, -1, 5.0f);
+    };
+    juce::StringArray eight;
+    for (size_t k = 0; k < 8 && k < paramDefs().size(); ++k) eight.add (paramDefs()[k].name);
+    i.tips = mcea::standardMidiTips ("ELV8", eight,
+        "Press MIDI at the top, click a control, then turn a knob, fader or button on your controller. Or right-click any control and pick MIDI learn.",
+        "Right-click a control to forget its knob, or pick Clear all MIDI learn.");
+    auto& s = i.style;
+    s.card = col::panel; s.edge = col::edge;
+    s.ink = col::ink; s.label = col::label; s.muted = col::muted;
+    s.heading = col::acc; s.accentLo = col::lo; s.accentHi = col::hi;
+    s.font = [] (mcea::AboutWeight w, float size, float tracking)
+    {
+        const W ew = w == mcea::AboutWeight::regular ? W::regular : w == mcea::AboutWeight::medium ? W::medium
+                   : w == mcea::AboutWeight::bold ? W::bold : W::extraBold;
+        return LnF::inter (ew, size, tracking);
+    };
+    s.drawCompanyLogo = [] (juce::Graphics& g, float cx, float cy) { drawCompanyLogo (g, cx, cy, 9.0f); };
+    return i;
 }
 
 void Elv8AudioProcessorEditor::paintBoard (juce::Graphics& g)
