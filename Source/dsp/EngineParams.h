@@ -57,6 +57,9 @@ struct EngineParams
     bool lfoGrows = true;
 
     float inGainDb = 0.0f, outGainDb = 0.0f;
+
+    // the FX row, 0..1 each (CUTOFF rests at 1, open)
+    float fxCutoff = 1.0f, fxReso = 0.0f, fxChorus = 0.0f, fxFlanger = 0.0f, fxDelay = 0.0f, fxReverb = 0.0f, fxWobble = 0.0f, fxVibrato = 0.0f;
 };
 
 /** Where the host's song is, for one block. */

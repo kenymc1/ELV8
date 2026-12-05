@@ -1,7 +1,8 @@
 #pragma once
 // ELV8 - every parameter, its range, default and the plain-language tooltip shown when you hover it.
 // One table drives the plugin, the screen, presets, snapshots and RANDOMISE.
-// The first eight parameters are the CONTROLLER bank, so they land on the knobs of any MIDI keyboard
+// ELV8 is an instrument: it plays its own risers, sweeps, impacts and drum roll from your keys.
+// The first eight parameters are the FX row, so they land on the knobs of any MIDI keyboard
 // that maps a plugin's first eight parameters (an S49 MK3 in Ableton Live, for one).
 #include <array>
 #include <string>
@@ -11,21 +12,26 @@
 namespace elv8
 {
 constexpr int kNumLayers = 3;       // riser and sweep layers
-constexpr int kNumRiserSounds = 16;
-constexpr int kNumSweepSounds = 12;
-constexpr int kNumControllerParams = 8;
+constexpr int kNumRiserSounds = 24;
+constexpr int kNumSweepSounds = 18;
+constexpr int kNumControllerParams = 8;   // the FX row
 
 inline const std::vector<std::string>& riserNames()
 {
     static const std::vector<std::string> t { "Noise Sweep", "Synth Saw", "Tonal Swell", "Rev Cymbal", "Snare Roll", "Sub Rise",
                                               "Pitch Rise", "Choir Air", "Endless Rise", "Hat Roll", "Kick Roll", "Siren",
-                                              "Supersaw", "Vinyl Hiss", "Glitch Rise", "Wind" };
+                                              "Supersaw", "Vinyl Hiss", "Glitch Rise", "Wind",
+                                              // 0.4
+                                              "Reese Rise", "Wobble Rise", "Arp Rise", "Stab Roll", "Vowel Rise", "Tape Spin-Up",
+                                              "Crush Rise", "String Swell" };
     return t;
 }
 inline const std::vector<std::string>& sweepNames()
 {
     static const std::vector<std::string> t { "Airy Whoosh", "White Noise", "Filtered Noise", "Downlifter", "Reverse Whoosh", "Wind Gust",
-                                              "Pink Sweep", "Tape Hiss", "Sub Drop", "Laser Down", "Phaser Wash", "Static" };
+                                              "Pink Sweep", "Tape Hiss", "Sub Drop", "Laser Down", "Phaser Wash", "Static",
+                                              // 0.4
+                                              "Tape Stop", "Jet Flyby", "Filter Fall", "Space Pass", "Echo Fall", "Rumble Down" };
     return t;
 }
 /** Choice lists with "Off" first, then the sounds. */
@@ -115,31 +121,37 @@ inline const std::vector<ParamDef>& paramDefs()
         auto I = [&] (std::string id, std::string name, int mn, int mx, int df, std::string tip)
         { P p; p.id = id; p.name = name; p.kind = P::Int; p.min = (float) mn; p.max = (float) mx; p.def = (float) df; p.tip = tip; d.push_back (p); };
 
-        // ---- the CONTROLLER bank: these eight come first, in this order
+        // ---- the CONTROLLER bank: the FX row, these eight come first, in this order
+        F ("fx_cutoff", "Cutoff", 0, 100, 100, "%", "CUTOFF: a low-pass filter on everything ELV8 plays. Turn it down to muffle the build, open it up to let it in.");
+        F ("fx_reso", "Resonance", 0, 100, 0, "%", "RESONANCE: makes the CUTOFF ring and whistle.");
+        F ("fx_chorus", "Chorus", 0, 100, 0, "%", "CHORUS: thickens and widens the build.");
+        F ("fx_flanger", "Flanger", 0, 100, 0, "%", "FLANGER: the jet-plane swoosh.");
+        F ("fx_delay", "Delay", 0, 100, 0, "%", "DELAY: tempo-synced echoes (1/8 dotted).");
+        F ("fx_reverb", "Reverb", 0, 100, 0, "%", "REVERB: puts the build in a big room.");
+        F ("fx_wobble", "Wobble", 0, 100, 0, "%", "WOBBLE: a tempo-synced filter wobble, dubstep style. Its speed follows the LFO RATE.");
+        F ("fx_vibrato", "Vibrato", 0, 100, 0, "%", "VIBRATO: a pitch wobble on everything ELV8 plays.");
+
+        // ---- levels (the old controller bank)
         C ("length", "Length", { "1 Bar", "2 Bars", "4 Bars", "8 Bars", "16 Bars" }, 2,
            "LENGTH: how many bars the build takes before it lands on the drop.");
         F ("riser_level", "Riser", 0, 100, 70, "%", "RISER: how loud the risers are.");
         F ("sweep_level", "Sweep", 0, 100, 60, "%", "SWEEP: how loud the sweeps are.");
-        F ("filter", "Filter", 0, 100, 60, "%", "FILTER: how far the build filters your track by the drop. 0 leaves it alone.");
-        F ("wash", "Wash", 0, 100, 30, "%", "WASH: how much reverb the build pours over your track by the drop.");
-        F ("pitch", "Pitch", 0, 12, 0, "st", "PITCH: how far your track rises in pitch by the drop. 0 leaves it alone.");
-        F ("lfo_depth", "LFO", 0, 100, 0, "%", "LFO: how hard the tempo-synced wobble moves the sweeps and the filter.");
-        F ("mix", "Mix", 0, 100, 100, "%", "MIX: everything ELV8 adds against your dry track.");
+        F ("impact_level", "Impact Level", 0, 100, 80, "%", "IMPACT LEVEL: how loud the hit on the drop is.");
+        F ("kick_level", "Kick Level", 0, 100, 75, "%", "KICK LVL: how loud the kick roll is.");
+        F ("snare_level", "Snare Level", 0, 100, 70, "%", "SNARE LVL: how loud the snare roll is.");
+        F ("lfo_depth", "LFO", 0, 100, 0, "%", "LFO: how hard the tempo-synced wobble moves the sweeps.");
+        F ("mix", "Level", 0, 100, 100, "%", "LEVEL: how loud ELV8 plays, everything together.");
 
         // ---- build
         B ("go", "Go", false,
-           "GO: starts a build. It lands on the drop after LENGTH bars. Press again to stop it. You can draw it in your DAW's automation too.");
+           "GO: starts a build in the current key, like playing a key. It lands on the drop after LENGTH bars. Fire it again to stop it.");
         C ("mode", "Mode", { "Build", "Fall" }, 0,
            "MODE: BUILD rises into the drop. FALL is a build in reverse: the impact hits first, then everything falls away, for coming out of a drop.");
         B ("loop", "Loop", false, "LOOP: starts the next build the moment one lands, over and over.");
         C ("curve", "Curve", { "Linear", "Exp", "S-Curve" }, 1,
            "CURVE: how the build rises. LINEAR climbs evenly, EXP holds back and rushes at the end, S-CURVE eases in and out.");
 
-        // ---- trigger
-        C ("trigger", "Trigger", { "GO Button", "MIDI Note", "Sidechain" }, 0,
-           "TRIGGER: what starts a build. GO BUTTON: the button or automation. MIDI NOTE: also a key or pad. SIDECHAIN: also the first hit on the sidechain after a bar of quiet.");
-        I ("trig_note", "GO Key", 0, 127, 36, "GO KEY: the key or pad that fires GO in MIDI NOTE mode. Click to pick, or press LEARN and play it.");
-        F ("sc_thresh", "Threshold", -48, 0, -18, "dB", "THRESH: how loud a sidechain hit must be to fire the build.");
+        // ---- your keys: every key plays a build in its own key
         B ("on_bar", "On Bar", true, "ON BAR: the build waits for the next bar line. Off: it starts the moment you fire it.");
 
         // ---- risers
@@ -166,7 +178,6 @@ inline const std::vector<ParamDef>& paramDefs()
         }
         C ("impact", "Impact", { "None", "Sub Boom", "Crash", "Glitch", "Big Hit" }, 1,
            "IMPACT: the hit that lands on the drop.");
-        F ("impact_level", "Impact Level", 0, 100, 80, "%", "IMPACT LEVEL: how loud the hit on the drop is.");
         C ("tail", "Tail", { "Off", "1/4", "1/2", "1 Bar", "2 Bars" }, 2,
            "TAIL: how long the risers ring on after the drop before they fade.");
 
@@ -176,13 +187,11 @@ inline const std::vector<ParamDef>& paramDefs()
             B ("kick_on", "Kick On", false, "KICK: a kick roll that speeds up through the build and stops dead on the drop.");
             C ("kick_sound", "Kick Sound", { "Punch", "Deep", "Hard", "Thump", "Sample" }, 0,
                "KICK SOUND: PUNCH is tight, DEEP is long and low, HARD is driven, THUMP is soft and round. SAMPLE plays the kick you loaded.");
-            F ("kick_level", "Kick Level", 0, 100, 75, "%", "KICK LVL: how loud the kick roll is.");
             F ("kick_tone", "Kick Tone", 0, 100, 50, "%", "KICK TONE: more click and drive to the right.");
             C ("kick_rate", "Kick Rate", rates, 0, "KICK RATE: how fast the kick starts and how fast it gets by the drop.");
             B ("snare_on", "Snare On", false, "SNARE: a snare roll that speeds up through the build and stops dead on the drop.");
             C ("snare_sound", "Snare Sound", { "Crack", "Clap", "Tight", "Noise", "Sample" }, 0,
                "SNARE SOUND: CRACK is the classic, CLAP is a stacked clap, TIGHT is short and bright, NOISE is a wash of white noise. SAMPLE plays the snare you loaded.");
-            F ("snare_level", "Snare Level", 0, 100, 70, "%", "SNARE LVL: how loud the snare roll is.");
             F ("snare_tone", "Snare Tone", 0, 100, 50, "%", "SNARE TONE: darker to the left, brighter to the right.");
             C ("snare_rate", "Snare Rate", rates, 1, "SNARE RATE: how fast the snare starts and how fast it gets by the drop.");
             C ("roll_curve", "Roll Curve", { "Steps", "Smooth" }, 0, "ROLL: STEPS doubles the speed in time with your track. SMOOTH speeds up in one long rush.");
@@ -190,19 +199,12 @@ inline const std::vector<ParamDef>& paramDefs()
             F ("roll_filter", "Roll Filter", 0, 100, 40, "%", "ROLL FILTER: starts the drums dark and opens them up into the drop. 0 keeps them bright all the way.");
         }
 
-        // ---- track motion
-        C ("filter_type", "Filter Type", { "High-Pass", "Low-Pass", "Band-Pass" }, 0,
-           "FILTER TYPE: HIGH-PASS thins your track out, LOW-PASS darkens it, BAND-PASS squeezes it to a telephone.");
-        C ("wash_type", "Wash Type", { "Room", "Hall", "Plate", "Cloud" }, 1, "WASH TYPE: the space the wash puts your track in.");
-        B ("tails", "Tails", true, "TAILS: the wash rings on after the drop. Off: it cuts dead on the drop.");
-
         // ---- LFO
         C ("lfo_rate", "LFO Rate", { "1/4", "1/8", "1/16", "1/32" }, 2, "RATE: how fast the wobble moves, locked to your tempo.");
         C ("lfo_shape", "LFO Shape", { "Sine", "Square", "Saw" }, 0, "SHAPE: SINE glides, SQUARE chops, SAW ramps.");
         B ("lfo_grows", "LFO Grows", true, "GROWS: the wobble gets deeper as the build rises. Off: it stays at DEPTH the whole way.");
 
         // ---- master
-        F ("in_gain", "Input", -24, 24, 0, "dB", "INPUT: level going into ELV8.");
         F ("out_gain", "Output", -24, 24, 0, "dB", "OUTPUT: level coming out of ELV8.");
 
         // ---- added in 0.2: where each bar starts and ends, on/off for the risers and sweeps, and the risers' key
@@ -231,7 +233,7 @@ inline const std::vector<ParamDef>& paramDefs()
         B ("risers_on", "Risers On", true, "RISERS ON: switches all the risers on or off. Your layers stay set up for when you switch them back on.");
         B ("sweeps_on", "Sweeps On", true, "SWEEPS ON: switches all the sweeps on or off. The impact on the drop still plays.");
         C ("riser_key", "Riser Key", keyNames(), 0,
-           "KEY: the note the tonal risers start on, to match your song. They rise in whole octaves, so they land in key too. FREE: each riser at its own pitch.");
+           "KEY: the key your builds are in. Playing a key sets it (play E for a build in E). The tonal risers start on it and rise in whole octaves, so they land in key too. FREE: each riser at its own pitch.");
         for (size_t k = first2; k < d.size(); ++k) d[k].version = 2;
 
         // ---- added in 0.3: the MANUAL drum roll, where you set each rate yourself on the timeline
@@ -256,6 +258,7 @@ inline const std::vector<ParamDef>& paramDefs()
             }
         }
         for (size_t k = first3; k < d.size(); ++k) d[k].version = 3;
+
         return d;
     }();
     return defs;
@@ -296,7 +299,7 @@ inline void translateLegacyStarts (Get&& get, Set&& set)
 
 /** The parts RANDOMISE can change, each of which you can lock. */
 constexpr int kNumLockGroups = 6;
-inline const char* lockName (int g) { static const char* k[] = { "build", "risers", "sweeps", "motion", "lfo", "drums" }; return k[g]; }
+inline const char* lockName (int g) { static const char* k[] = { "build", "risers", "sweeps", "impacts", "lfo", "drums" }; return k[g]; }
 inline const std::vector<std::string>& lockGroupParams (int g)
 {
     static const std::vector<std::string> v[kNumLockGroups] = {
@@ -304,9 +307,10 @@ inline const std::vector<std::string>& lockGroupParams (int g)
         { "riser_level", "riser1_type", "riser1_level", "riser1_in", "riser1_out", "riser2_type", "riser2_level", "riser2_in", "riser2_out",
           "riser3_type", "riser3_level", "riser3_in", "riser3_out" },
         { "sweep_level", "sweep1_type", "sweep1_level", "sweep1_in", "sweep1_out", "sweep1_drop", "sweep2_type", "sweep2_level",
-          "sweep2_in", "sweep2_out", "sweep2_drop", "sweep3_type", "sweep3_level", "sweep3_in", "sweep3_out", "sweep3_drop", "impact", "tail" },
-        { "filter", "wash", "pitch", "filter_type", "wash_type" },
-        { "lfo_depth", "lfo_rate", "lfo_shape", "lfo_grows" },
+          "sweep2_in", "sweep2_out", "sweep2_drop", "sweep3_type", "sweep3_level", "sweep3_in", "sweep3_out", "sweep3_drop",
+          "lfo_depth", "lfo_rate", "lfo_shape", "lfo_grows" },   // the LFO lives in the SWEEPS panel and shares its lock
+        { "impact", "tail", "impact_level" },
+        {},   // the LFO's own lock, from 0.3 (it now goes with SWEEPS)
         { "kick_on", "kick_sound", "kick_level", "kick_tone", "kick_in", "kick_out", "kick_rate", "snare_on", "snare_sound", "snare_level",
           "snare_tone", "snare_in", "snare_out", "snare_rate", "roll_curve", "roll_pitch", "roll_filter", "roll_mode",
           "kick_rate1", "kick_rate2", "kick_rate3", "kick_rate4", "kick_at2", "kick_at3", "kick_at4",

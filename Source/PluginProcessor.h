@@ -43,6 +43,8 @@ public:
     void setParamPlain (const juce::String& id, float plain);
     /** Presses GO once, as a complete move the host can record. */
     void pressGo();
+    /** A key clicked on the screen: plays a build in that key, like a key played on your keyboard. */
+    void playKey (int pitchClass) { setParamPlain ("riser_key", (float) (pitchClass % 12 + 1)); pressGo(); }
 
     // ---- presets
     struct PresetInfo { juce::String name, category, tag; int factoryIndex = -1; juce::File file; };
@@ -86,9 +88,7 @@ public:
     /** The CC number that moves a control, or -1. */
     int ccFor (const juce::String& paramId) const;
     /** The next key you play becomes the GO key. */
-    void learnGoKey (bool on) { learningKey = on; }
-    bool isLearningKey() const { return learningKey.load(); }
-    /** Goes up whenever a key or pad fires GO, for the screen. */
+    /** Goes up whenever a key or pad fires a build, for the screen. */
     int getKeyHits() const { return keyHits.load(); }
 
     elv8::EngineParams readParams() const;
@@ -134,13 +134,13 @@ private:
     int gestureDepth = 0;
     bool applyingBulk = false;
     juce::Random random;
-    juce::AudioBuffer<float> monoSidechain, sidechainView;
     double goPressedAt = 0.0;
     bool ccGoDown = false;
 
     // MIDI learn (the audio thread reads the map and queues moves; the message thread applies them)
-    std::atomic<bool> learning { false }, learningKey { false };
-    std::atomic<int> learnTarget { -1 }, learnedCc { -1 }, learnedKey { -1 }, keyHits { 0 };
+    std::atomic<bool> learning { false };
+    std::atomic<int> learnTarget { -1 }, learnedCc { -1 }, keyHits { 0 };
+    std::atomic<int> playedKey { -1 }, keyToShow { -1 };   // 0 C .. 11 B: the key of the last key you played
     std::array<std::atomic<int>, 128> ccToParam;
     struct CcMove { int param; float value; };
     std::array<CcMove, 256> ccQueue {};

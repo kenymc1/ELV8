@@ -21,12 +21,11 @@ Display::Display (Elv8AudioProcessor& p)
     curve.format = [] (int i) { static const char* t[] = { "LINEAR", "EXP", "S-CURVE" }; return juce::String (t[juce::jlimit (0, 2, i)]); };
     curve.fontSize = 8.0f;
     curve.big = true;
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &go, &loop, &length, &curve }) addAndMakeVisible (c);
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &loop, &length, &curve }) addAndMakeVisible (c);
 }
 
 void Display::resized()
 {
-    go.setBounds (480, 10, 46, 20);
     loop.setBounds (532, 10, 46, 20);
     length.setBounds (642, 10, 150, 20);
     curve.setBounds (868, 10, 86, 20);
@@ -742,14 +741,13 @@ void Display::paintMeters (juce::Graphics& g, juce::Rectangle<float> r)
             g.fillRect (x, y + 1.0f, 9.0f, sh - 1.6f);
         }
     };
-    meter (r.getX() + 6.0f, inL);  meter (r.getX() + 18.0f, inR);
+    // an instrument: no track comes in, so only what ELV8 plays goes out
     meter (r.getX() + 112.0f, outL); meter (r.getX() + 124.0f, outR);
     for (auto db : { 0, -12, -24, -48 })
     {
         const float y = bottom - (float) (db + 60) / 60.0f * (bottom - top);
         text (g, r.getX() + 74.0f, y - 5.0f, juce::String (db), col::faint, 7.0f, W::medium, 0);
     }
-    smallLabel (g, r.getX() + 17.0f, bottom + 8.0f, "IN", 0, col::label);
     smallLabel (g, r.getX() + 123.0f, bottom + 8.0f, "OUT", 0, col::label);
 }
 } // namespace elv8::ui

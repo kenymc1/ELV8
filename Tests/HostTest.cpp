@@ -1,4 +1,4 @@
-// ELV8 - loads the built ELV8.vst3 the way a DAW does and plays audio through it.
+// ELV8 - loads the built ELV8.vst3 the way a DAW does, plays it from keys and the GO button, and checks what it saves.
 // Usage: Elv8HostTest /path/to/ELV8.vst3
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -11,7 +11,7 @@
 static int failures = 0, checks = 0;
 #define CHECK(cond, ...) do { ++checks; if (! (cond)) { ++failures; std::printf ("  FAIL: " __VA_ARGS__); std::printf ("\n"); } else { std::printf ("  ok: " __VA_ARGS__); std::printf ("\n"); } } while (0)
 
-static constexpr float kPeakLimit = 3.0f;   // ELV8 adds risers on top of the track, so a build can go past 0 dB; it must never run away
+static constexpr float kPeakLimit = 3.0f;   // layered risers, drums and an impact can go past 0 dB; a build must never run away
 
 static bool finite (const juce::AudioBuffer<float>& b)
 {
@@ -80,7 +80,7 @@ struct Head final : juce::AudioPlayHead
 };
 
 static int bufferChannels (juce::AudioPluginInstance& inst) { return std::max (inst.getTotalNumInputChannels(), inst.getTotalNumOutputChannels()); }
-static int mainChannels (juce::AudioPluginInstance& inst) { return std::max (1, inst.getMainBusNumInputChannels()); }
+static int mainChannels (juce::AudioPluginInstance& inst) { return std::max (1, inst.getMainBusNumOutputChannels()); }
 
 /** Plays for a while (moving the head if there is one) and returns the loudest output sample from `from` seconds on.
     `each` runs before every block with the block number, to press buttons or add MIDI. */
@@ -143,7 +143,7 @@ int main (int argc, char** argv)
     CHECK (types.size() == 1, "VST3 bundle scanned (%d plugin found)", types.size());
     if (types.isEmpty()) return 1;
     std::printf ("  plugin: %s by %s, category %s\n", types[0]->name.toRawUTF8(), types[0]->manufacturerName.toRawUTF8(), types[0]->category.toRawUTF8());
-    CHECK (! types[0]->isInstrument, "shows up as an audio effect, not an instrument");
+    CHECK (types[0]->isInstrument, "shows up as an instrument, for a MIDI track");
     CHECK (types[0]->manufacturerName == "McEastlandAudio", "made by McEastlandAudio");
 
     for (double sr : { 44100.0, 48000.0, 96000.0 })
@@ -159,14 +159,13 @@ int main (int argc, char** argv)
         {
             CHECK (params.size() >= 40 && params.size() < 110, "%d ELV8 parameters exposed to the host", params.size());
             CHECK (inst->getName() == "ELV8", "name is ELV8");
-            CHECK (inst->acceptsMidi(), "takes MIDI, so a key or pad can fire GO");
-            CHECK (inst->getMainBusNumInputChannels() == 2 && inst->getMainBusNumOutputChannels() == 2, "stereo in, stereo out (%d in, %d out)",
-                   inst->getMainBusNumInputChannels(), inst->getMainBusNumOutputChannels());
-            CHECK (inst->getBusCount (true) == 2, "has a sidechain input (%d input buses)", inst->getBusCount (true));
+            CHECK (inst->acceptsMidi(), "takes MIDI, so your keys play it");
+            CHECK (inst->getBusCount (true) == 0 && inst->getMainBusNumOutputChannels() == 2, "no audio in, stereo out (%d input buses, %d out)",
+                   inst->getBusCount (true), inst->getMainBusNumOutputChannels());
             CHECK (go != nullptr && find (*inst, "Length") != nullptr, "GO and LENGTH can be automated");
             juce::String firstEight;
             for (int i = 0; i < 8 && i < params.size(); ++i) firstEight << params[i]->getName (16) << (i < 7 ? ", " : "");
-            CHECK (firstEight == "Length, Riser, Sweep, Filter, Wash, Pitch, LFO, Mix", "the first eight parameters are the controller bank (%s)", firstEight.toRawUTF8());
+            CHECK (firstEight == "Cutoff, Resonance, Chorus, Flanger, Delay, Reverb, Wobble, Vibrato", "the first eight parameters are the FX knobs (%s)", firstEight.toRawUTF8());
         }
         if (go == nullptr) return 1;
 
@@ -174,9 +173,9 @@ int main (int argc, char** argv)
         {
             bool ok = true;
             const float silent = play (*inst, sr, 512, 0.5, false, &ok);
-            CHECK (ok && silent < 1.0e-5f, "%.0f Hz: silent with silence going in and no build (peak %g)", sr, silent);
-            const float peak = play (*inst, sr, 512, 2.0, true, &ok, 0.5);
-            CHECK (ok && peak > 0.05f && peak <= 1.0f, "%.0f Hz: your track passes through with no build (peak %.3f)", sr, peak);
+            CHECK (ok && silent < 1.0e-5f, "%.0f Hz: silent until you play it (peak %g)", sr, silent);
+            const float stray = play (*inst, sr, 512, 2.0, true, &ok, 0.5);
+            CHECK (ok && stray < 1.0e-5f, "%.0f Hz: whatever is in the host's buffer is never heard, only ELV8's own sounds (peak %g)", sr, stray);
         }
         inst->releaseResources();
 
@@ -216,12 +215,9 @@ int main (int argc, char** argv)
         // a mono track
         {
             juce::AudioProcessor::BusesLayout mono;
-            mono.inputBuses.add (juce::AudioChannelSet::mono());
-            mono.inputBuses.add (juce::AudioChannelSet::disabled());
             mono.outputBuses.add (juce::AudioChannelSet::mono());
-            bool took = inst->setBusesLayout (mono);
-            if (! took) { mono.inputBuses.set (1, juce::AudioChannelSet::mono()); took = inst->setBusesLayout (mono); }
-            CHECK (took, "%.0f Hz: takes a mono track", sr);
+            const bool took = inst->setBusesLayout (mono);
+            CHECK (took, "%.0f Hz: plays on a mono output", sr);
             if (took)
             {
                 inst->prepareToPlay (sr, 512);
@@ -229,15 +225,13 @@ int main (int argc, char** argv)
                 bool ok = true;
                 const float pk = play (*inst, sr, 512, 4.0, true, &ok, 0.0, &head, [&] (int k, juce::MidiBuffer&)
                 { if (k == 10) pressGo (go); if (k == 20) releaseGo (go); });
-                CHECK (ok && pk > 0.05f && pk <= kPeakLimit, "%.0f Hz: a mono track builds too (peak %.3f)", sr, pk);
+                CHECK (ok && pk > 0.05f && pk <= kPeakLimit, "%.0f Hz: a mono output builds too (peak %.3f)", sr, pk);
                 inst->setPlayHead (nullptr);
                 inst->releaseResources();
             }
             juce::AudioProcessor::BusesLayout stereo;
-            stereo.inputBuses.add (juce::AudioChannelSet::stereo());
-            stereo.inputBuses.add (juce::AudioChannelSet::stereo());
             stereo.outputBuses.add (juce::AudioChannelSet::stereo());
-            if (! inst->setBusesLayout (stereo)) { stereo.inputBuses.set (1, juce::AudioChannelSet::disabled()); inst->setBusesLayout (stereo); }
+            CHECK (inst->setBusesLayout (stereo), "%.0f Hz: back to stereo", sr);
         }
 
         if (sr == 48000.0)
@@ -245,19 +239,43 @@ int main (int argc, char** argv)
             for (auto* p : params) p->setValueNotifyingHost (p->getDefaultValue());
             inst->prepareToPlay (sr, 512);
 
-            // MIDI NOTE mode: C1 fires the build, another key doesn't
+            // your keys: every key you play fires a build in its own key
             {
                 Head head; inst->setPlayHead (&head);
-                applyState (*inst, { { "trigger", 1.0f }, { "trig_note", 36.0f }, { "length", 0.0f } });
-                bool ok = true;
-                const float wrong = play (*inst, sr, 512, 2.0, false, &ok, 0.0, &head, [] (int k, juce::MidiBuffer& m)
-                { if (k == 10) m.addEvent (juce::MidiMessage::noteOn (1, 40, (juce::uint8) 100), 3); if (k == 14) m.addEvent (juce::MidiMessage::noteOff (1, 40), 0); });
-                CHECK (ok && wrong < 1.0e-4f, "MIDI NOTE: a key that isn't the GO key does nothing (peak %g)", wrong);
-                const float pk = play (*inst, sr, 512, 3.0, false, &ok, 0.0, &head, [] (int k, juce::MidiBuffer& m)
-                { if (k == 10) m.addEvent (juce::MidiMessage::noteOn (1, 36, (juce::uint8) 100), 3); if (k == 14) m.addEvent (juce::MidiMessage::noteOff (1, 36), 0); });
-                CHECK (ok && pk > 0.02f && pk <= kPeakLimit, "MIDI NOTE: C1 fires a build (peak %.3f)", pk);
+                auto stateValue = [&] (const char* id)
+                {
+                    juce::MemoryBlock st; inst->getStateInformation (st);
+                    auto w = unwrap (st);
+                    if (w.plugin != nullptr)
+                        for (auto* e : w.plugin->getChildIterator())
+                            if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == id) return (float) e->getDoubleAttribute ("value");
+                    return -1.0f;
+                };
+                auto key = [&] (int note, double seconds)
+                {
+                    bool ok = true;
+                    const float pk = play (*inst, sr, 512, seconds, false, &ok, 0.0, &head, [note] (int k, juce::MidiBuffer& m)
+                    { if (k == 10) m.addEvent (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), 3); if (k == 14) m.addEvent (juce::MidiMessage::noteOff (1, note), 0); });
+                    pump (60);   // the screen side catches up with the key you played
+                    return ok ? pk : -1.0f;
+                };
+                auto rest = [&] { play (*inst, sr, 512, 4.0, false, nullptr, 0.0, &head); };
+
+                applyState (*inst, { { "length", 0.0f }, { "riser_key", 3.0f } });
+                const float e = key (40, 3.0);   // E1
+                CHECK (e > 0.02f && e <= kPeakLimit, "any key fires a build: E (peak %.3f)", e);
+                CHECK (std::abs (stateValue ("riser_key") - 5.0f) < 0.5f, "E puts the risers in E (%.0f)", stateValue ("riser_key"));
+                rest();
+                const float d = key (62, 3.0);   // D3
+                CHECK (d > 0.02f && d <= kPeakLimit, "a key in another octave fires a build too: D (peak %.3f)", d);
+                CHECK (std::abs (stateValue ("riser_key") - 3.0f) < 0.5f, "D puts the risers in D (%.0f)", stateValue ("riser_key"));
+                rest();
+                const float c = key (36, 3.0);   // C1
+                CHECK (c > 0.02f && std::abs (stateValue ("riser_key") - 1.0f) < 0.5f, "C plays in C (peak %.3f, key %.0f)", c, stateValue ("riser_key"));
+                rest();
+
                 applyState (*inst, {});
-                play (*inst, sr, 512, 3.0, false, nullptr, 0.0, &head);
+                rest();
                 inst->setPlayHead (nullptr);
             }
 

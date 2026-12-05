@@ -80,7 +80,7 @@ jobs:
           mkdir -p ~/Library/Audio/Plug-Ins/Components
           cp -R build/ELV8_artefacts/$BUILD_TYPE/AU/ELV8.component ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
-          auval -v aumf Elv8 McEm
+          auval -v aumu ElvI McEm
       # Signing runs only when the repository has these secrets. Without them the
       # installer is unsigned, which is fine for testing on your own Mac.
       - name: Import signing certificates

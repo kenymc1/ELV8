@@ -229,6 +229,65 @@ int main()
         CHECK (e.dropCount.load() == 1, "with no host clock (the standalone app) GO still builds and drops");
     }
 
+    std::printf ("FX row\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 9.0));
+        silence.clear();
+        auto build = [] { auto p = quiet(); p.riserType = { 2, 0, 0 }; p.riserLvl = { 1.0f, 0, 0 }; p.sweepType = { 1, 0, 0 }; p.sweepLvl = { 1.0f, 0, 0 }; return p; };
+        Engine e0;
+        const auto ref = render (e0, silence, build(), Run(), goAt (0, 512));
+        struct Knob { const char* name; float EngineParams::* field; float value; };
+        const Knob knobs[] = { { "CUTOFF", &EngineParams::fxCutoff, 0.35f }, { "RESONANCE", &EngineParams::fxReso, 0.7f },
+                               { "CHORUS", &EngineParams::fxChorus, 0.7f }, { "FLANGER", &EngineParams::fxFlanger, 0.7f },
+                               { "DELAY", &EngineParams::fxDelay, 0.7f }, { "REVERB", &EngineParams::fxReverb, 0.7f },
+                               { "WOBBLE", &EngineParams::fxWobble, 0.7f }, { "VIBRATO", &EngineParams::fxVibrato, 0.7f } };
+        for (const auto& k : knobs)
+        {
+            Engine e;
+            auto p = build(); p.*(k.field) = k.value;
+            const auto out = render (e, silence, p, Run(), goAt (0, 512));
+            const float d = maxDiff (out, ref, (int) (sr * 2.0), (int) (sr * 8.0));
+            const float pk = out.getMagnitude (0, out.getNumSamples());
+            CHECK (allFinite (out) && d > 1.0e-3f && pk < 4.0f, "%s changes the sound and stays in range (difference %.3f, peak %.2f)", k.name, d, pk);
+        }
+        {
+            // every knob turned up at once on silence: still silence, nothing blows up
+            Engine e;
+            auto p = quiet(); p.fxCutoff = 0.2f; p.fxReso = 1.0f; p.fxChorus = p.fxFlanger = p.fxDelay = p.fxReverb = p.fxWobble = p.fxVibrato = 1.0f;
+            const auto out = render (e, silence, p);
+            CHECK (allFinite (out) && out.getMagnitude (0, out.getNumSamples()) < 1.0e-6f, "all eight up on silence stays silent");
+        }
+        {
+            // every knob up during a build: loud but finite
+            Engine e;
+            auto p = build(); p.fxCutoff = 0.5f; p.fxReso = 1.0f; p.fxChorus = p.fxFlanger = p.fxDelay = p.fxReverb = p.fxWobble = p.fxVibrato = 1.0f;
+            const auto out = render (e, silence, p, Run(), goAt (0, 512));
+            CHECK (allFinite (out) && out.getMagnitude (0, out.getNumSamples()) < 4.0f, "all eight up during a build stays in range (peak %.2f)", out.getMagnitude (0, out.getNumSamples()));
+        }
+        {
+            // the CUTOFF knob turned down, then back to 100%: once it settles ELV8 sounds exactly as it does untouched
+            Engine e;
+            const auto out = render (e, silence, build(), Run(), [] (BlockCtx& c)
+            {
+                c.p.go = c.pos < 1024;
+                c.p.fxCutoff = c.pos < 48000 ? 0.3f : 1.0f;
+            });
+            CHECK (maxDiff (out, ref, (int) (sr * 3.0), (int) (sr * 9.0)) == 0.0f, "back at rest, the FX row is fully out of the way (bit-exact)");
+            CHECK (maxDiff (out, ref, 0, (int) (sr * 1.0)) > 1.0e-4f, "while it's turned down, CUTOFF is heard");
+        }
+        {
+            // DELAY and REVERB ring out after their knobs go back to zero
+            Engine e;
+            const auto out = render (e, silence, build(), Run(), [] (BlockCtx& c)
+            {
+                c.p.go = c.pos < 1024;
+                c.p.fxReverb = c.pos < (int) (48000 * 5.5) ? 0.8f : 0.0f;
+            });
+            const float tail = maxDiff (out, ref, (int) (sr * 5.6), (int) (sr * 6.5));
+            CHECK (tail > 1.0e-3f, "REVERB rings out after it's turned down (%.4f)", tail);
+        }
+    }
+
     std::printf ("Triggers\n");
     {
         Engine e;

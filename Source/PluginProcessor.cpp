@@ -20,7 +20,7 @@ bool isAction (const std::string& id) { return id == "go"; }
 /** Parameters that belong to the session rather than to a sound. */
 bool isSession (const std::string& id)
 {
-    return id == "in_gain" || id == "out_gain" || id == "trigger" || id == "trig_note" || id == "sc_thresh" || id == "on_bar"
+    return id == "out_gain" || id == "on_bar"
         || id == "riser_key";   // your song's key stays put when you change presets
 }
 /** How long a GO press holds the GO parameter down, so the audio thread always sees it. */
@@ -65,10 +65,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Elv8AudioProcessor::createLa
 }
 
 Elv8AudioProcessor::Elv8AudioProcessor()
-    : AudioProcessor (BusesProperties()
-                          .withInput ("Input", juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
-                          .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)),
+    : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "ELV8", createLayout())
 {
     for (auto& c : ccToParam) c.store (-1);
@@ -91,23 +88,15 @@ Elv8AudioProcessor::~Elv8AudioProcessor()
 
 bool Elv8AudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
-    const auto in = layouts.getMainInputChannelSet();
+    // an instrument: no audio in, mono or stereo out
+    if (! layouts.inputBuses.isEmpty()) return false;
     const auto out = layouts.getMainOutputChannelSet();
-    const bool outOk = out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
-    const bool inOk = in == juce::AudioChannelSet::mono() || in == juce::AudioChannelSet::stereo();
-    if (! (outOk && inOk && in.size() <= out.size())) return false;
-    if (layouts.inputBuses.size() > 1)
-    {
-        const auto sc = layouts.getChannelSet (true, 1);
-        if (! (sc.isDisabled() || sc == juce::AudioChannelSet::mono() || sc == juce::AudioChannelSet::stereo())) return false;
-    }
-    return true;
+    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
 }
 
 void Elv8AudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     engine.prepare (sampleRate, std::max (32, samplesPerBlock));
-    monoSidechain.setSize (2, std::max (32, samplesPerBlock));
 }
 
 EngineParams Elv8AudioProcessor::readParams() const
@@ -118,10 +107,11 @@ EngineParams Elv8AudioProcessor::readParams() const
     EngineParams e;
     e.lengthIndex = i ("length");
     e.riserLevel = v ("riser_level") * 0.01f; e.sweepLevel = v ("sweep_level") * 0.01f;
-    e.filter = v ("filter") * 0.01f; e.wash = v ("wash") * 0.01f; e.pitchSt = v ("pitch");
+    e.filter = 0.0f; e.wash = 0.0f; e.pitchSt = 0.0f;   // TRACK MOTION was for the effect: an instrument has no track to move
     e.lfoDepth = v ("lfo_depth") * 0.01f; e.mix = v ("mix") * 0.01f;
     e.go = b ("go"); e.mode = i ("mode"); e.loop = b ("loop"); e.curve = i ("curve");
-    e.trigger = i ("trigger"); e.scThreshDb = v ("sc_thresh"); e.onBar = b ("on_bar");
+    e.trigger = 1;   // keys always fire: the processor decides which ones
+    e.onBar = b ("on_bar");
     for (int k = 0; k < kNumLayers; ++k)
     {
         const auto kk = (size_t) k;
@@ -146,11 +136,15 @@ EngineParams Elv8AudioProcessor::readParams() const
     };
     e.kick = drum ("kick"); e.snare = drum ("snare");
     e.rollCurve = i ("roll_curve"); e.rollMode = i ("roll_mode"); e.rollPitchSt = v ("roll_pitch"); e.rollFilter = v ("roll_filter") * 0.01f;
-    e.filterType = i ("filter_type"); e.washType = i ("wash_type"); e.tails = b ("tails");
+    e.tails = false;
     e.lfoRate = i ("lfo_rate"); e.lfoShape = i ("lfo_shape"); e.lfoGrows = b ("lfo_grows");
-    e.inGainDb = v ("in_gain"); e.outGainDb = v ("out_gain");
+    e.inGainDb = 0.0f; e.outGainDb = v ("out_gain");
+    e.fxCutoff = v ("fx_cutoff") * 0.01f; e.fxReso = v ("fx_reso") * 0.01f; e.fxChorus = v ("fx_chorus") * 0.01f;
+    e.fxFlanger = v ("fx_flanger") * 0.01f; e.fxDelay = v ("fx_delay") * 0.01f; e.fxReverb = v ("fx_reverb") * 0.01f;
+    e.fxWobble = v ("fx_wobble") * 0.01f; e.fxVibrato = v ("fx_vibrato") * 0.01f;
     e.risersOn = b ("risers_on"); e.sweepsOn = b ("sweeps_on");
     e.riserKey = i ("riser_key") - 1;
+    if (const int played = playedKey.load(); played >= 0) e.riserKey = played;   // a key you just played, until the screen catches up
     return e;
 }
 
@@ -158,37 +152,24 @@ void Elv8AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
-    const int ins = getMainBusNumInputChannels(), outs = getMainBusNumOutputChannels();
 
-    // the sidechain, if the host sends one: copied out before the main bus is touched
-    const juce::AudioBuffer<float>* sc = nullptr;
-    if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled() && getBus (true, 1)->getNumberOfChannels() > 0)
-    {
-        auto side = getBusBuffer (buffer, true, 1);
-        if (side.getNumChannels() > 0 && monoSidechain.getNumSamples() >= n)
-        {
-            monoSidechain.copyFrom (0, 0, side, 0, 0, n);
-            monoSidechain.copyFrom (1, 0, side, side.getNumChannels() > 1 ? 1 : 0, 0, n);
-            sidechainView = juce::AudioBuffer<float> (monoSidechain.getArrayOfWritePointers(), 2, n);
-            sc = &sidechainView;
-        }
-    }
-
+    // an instrument: ELV8 makes every sound itself, so it starts from silence
+    buffer.clear();
     auto main = getBusBuffer (buffer, false, 0);
-    if (ins == 1 && outs > 1) main.copyFrom (1, 0, main, 0, 0, n);
-    for (int c = std::max (ins, ins == 1 && outs > 1 ? 2 : ins); c < outs; ++c) main.clear (c, 0, n);
 
-    // MIDI: the GO key, and controller knobs moving learned controls
+    // MIDI: keys fire builds, and controller knobs move learned controls
     Triggers trig;
-    const int goNote = (int) std::lround (p ("trig_note")->load());
-    const bool noteMode = std::lround (p ("trigger")->load()) == 1;
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
         if (m.isNoteOn())
         {
-            if (learningKey.load()) { learnedKey = m.getNoteNumber(); learningKey = false; keyHits.fetch_add (1); continue; }
-            if (noteMode && m.getNoteNumber() == goNote) { trig.add (juce::jlimit (0, std::max (0, n - 1), meta.samplePosition)); keyHits.fetch_add (1); }
+            const int note = m.getNoteNumber();
+            // every key plays a build in its own key: E plays a build in E
+            trig.add (juce::jlimit (0, std::max (0, n - 1), meta.samplePosition));
+            keyHits.fetch_add (1);
+            playedKey.store (note % 12);
+            keyToShow.store (note % 12);
         }
         else if (m.isController())
         {
@@ -218,7 +199,7 @@ void Elv8AudioProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     // your own kick and snare: read once per block, then the block says which ones it saw
     const int gen = sampleGen.load (std::memory_order_acquire);
     engine.setSamples (activeSample[0].load (std::memory_order_acquire), activeSample[1].load (std::memory_order_acquire));
-    engine.process (main, sc, readParams(), t, trig);
+    engine.process (main, nullptr, readParams(), t, trig);
     engine.setSamples (nullptr, nullptr);
     sampleSeen.store (gen, std::memory_order_release);
 }
@@ -338,11 +319,12 @@ void Elv8AudioProcessor::timerCallback()
         if (p ("go")->load() > 0.5f) setParamPlain ("go", 0.0f);
     }
 
-    // a learned key becomes the GO key, and switches the trigger to MIDI NOTE
-    if (const int key = learnedKey.exchange (-1); key >= 0)
+    // a key you played sets the riser KEY, so the screen shows it and your set keeps it
+    if (const int k = keyToShow.exchange (-1); k >= 0)
     {
-        setParamPlain ("trig_note", (float) key);
-        setParamPlain ("trigger", 1.0f);
+        if (std::lround (p ("riser_key")->load()) != k + 1) setParamPlain ("riser_key", (float) (k + 1));
+        int expected = k;
+        playedKey.compare_exchange_strong (expected, -1);   // a newer key stays until the next tick
     }
 
     // a knob turned while a control waits for one: tie them together
@@ -670,18 +652,14 @@ void Elv8AudioProcessor::randomise()
             v.push_back ({ sweepIn (i), i == 0 || afterDrop ? 0.0f : 25.0f * pick (3) });
             v.push_back ({ sweepOut (i), 100.0f });
         }
-        v.push_back ({ "impact", (float) (1 + r.nextInt (4)) });
-        v.push_back ({ "tail", (float) (1 + r.nextInt (4)) });
+        v.push_back ({ "lfo_depth", r.nextFloat() < 0.5f ? 0.0f : uni (15, 60) }); v.push_back ({ "lfo_rate", pick (4) });
+        v.push_back ({ "lfo_shape", pick (3) }); v.push_back ({ "lfo_grows", r.nextFloat() < 0.75f ? 1.0f : 0.0f });
     }
     if (! isLocked (3))
     {
-        v.push_back ({ "filter", uni (20, 85) }); v.push_back ({ "wash", uni (0, 55) }); v.push_back ({ "pitch", r.nextFloat() < 0.4f ? (float) r.nextInt (8) : 0.0f });
-        v.push_back ({ "filter_type", r.nextFloat() < 0.6f ? 0.0f : pick (3) }); v.push_back ({ "wash_type", pick (4) });
-    }
-    if (! isLocked (4))
-    {
-        v.push_back ({ "lfo_depth", r.nextFloat() < 0.5f ? 0.0f : uni (15, 60) }); v.push_back ({ "lfo_rate", pick (4) });
-        v.push_back ({ "lfo_shape", pick (3) }); v.push_back ({ "lfo_grows", r.nextFloat() < 0.75f ? 1.0f : 0.0f });
+        v.push_back ({ "impact", (float) (1 + r.nextInt (4)) });
+        v.push_back ({ "tail", (float) (1 + r.nextInt (4)) });
+        v.push_back ({ "impact_level", uni (65, 90) });
     }
     if (! isLocked (5))
     {

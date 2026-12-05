@@ -34,7 +34,7 @@ Name: "full"; Description: "VST3 plugin and standalone app"
 Name: "custom"; Description: "Choose what to install"; Flags: iscustom
 
 [Components]
-Name: "vst3"; Description: "ELV8 VST3 effect (for Ableton Live and most DAWs)"; Types: full custom; Flags: fixed
+Name: "vst3"; Description: "ELV8 VST3 instrument (for Ableton Live and most DAWs)"; Types: full custom; Flags: fixed
 Name: "app";  Description: "ELV8 standalone app"; Types: full
 
 [Tasks]

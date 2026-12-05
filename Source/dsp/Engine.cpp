@@ -5,7 +5,7 @@ namespace elv8
 void Engine::prepare (double sampleRate, int)
 {
     sr = sampleRate;
-    filter.prepare (sr); wash.prepare (sr); pitch.prepare (sr);
+    filter.prepare (sr); wash.prepare (sr); pitch.prepare (sr); fx.prepare (sr);
     for (int k = 0; k < kNumLayers; ++k)
     {
         risers[(size_t) k].prepare (sr, 0x1000u + 77u * (uint32_t) k);
@@ -22,7 +22,7 @@ void Engine::prepare (double sampleRate, int)
 
 void Engine::reset()
 {
-    filter.reset(); wash.reset(); pitch.reset(); impact.reset(); scEnv.reset();
+    filter.reset(); wash.reset(); pitch.reset(); fx.reset(); impact.reset(); scEnv.reset();
     for (auto& v : risers) v.reset();
     for (auto& v : sweeps) v.reset();
     for (auto& d : drums) d.reset();
@@ -92,6 +92,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
         inSm.reset (dbToGain (p.inGainDb)); outSm.reset (dbToGain (p.outGainDb)); mixSm.reset (p.mix);
         riserSm.reset (p.risersOn ? p.riserLevel * 0.9f : 0.0f); sweepSm.reset (p.sweepsOn ? p.sweepLevel * 0.8f : 0.0f);
     }
+    const bool wasFirst = firstBlock;
     firstBlock = false;
     inSm.setTarget (dbToGain (p.inGainDb));
     outSm.setTarget (dbToGain (p.outGainDb));
@@ -100,6 +101,13 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
     sweepSm.setTarget (p.sweepsOn ? p.sweepLevel * 0.8f : 0.0f);
     filter.setType (p.filterType);
     wash.setType (p.washType);
+    {
+        FxSettings f;
+        f.cutoff = p.fxCutoff; f.reso = p.fxReso; f.chorus = p.fxChorus; f.flanger = p.fxFlanger;
+        f.delay = p.fxDelay; f.reverb = p.fxReverb; f.wobble = p.fxWobble; f.vibrato = p.fxVibrato;
+        fx.setTargets (f, wasFirst);
+    }
+    const bool fxIdle = fx.idle();
 
     const double buildQ = lengthBars (p.lengthIndex) * barQ;
     const double tailQ = tailBars (p.tail) * barQ;
@@ -339,11 +347,14 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
         }
         impact.process (l, r, p.impactLevel * 0.9f);
 
-        // ---- master
+        // ---- master: LEVEL, then the FX row, then OUTPUT
         const float mx = mixSm.next();
         const float gOut = outSm.next();
-        l = (dryL + mx * (l - dryL)) * gOut;
-        r = (dryR + mx * (r - dryR)) * gOut;
+        l = dryL + mx * (l - dryL);
+        r = dryR + mx * (r - dryR);
+        if (! fxIdle) fx.process (l, r, ppq, spq, p.lfoRate);
+        l *= gOut;
+        r *= gOut;
         if (! std::isfinite (l)) l = 0.0f;
         if (! std::isfinite (r)) r = 0.0f;
         outPk[0] = std::max (outPk[0], std::abs (l)); outPk[1] = std::max (outPk[1], std::abs (r));

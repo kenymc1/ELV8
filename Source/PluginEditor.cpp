@@ -6,8 +6,8 @@ using namespace elv8::ui;
 Elv8AudioProcessorEditor::Elv8AudioProcessorEditor (Elv8AudioProcessor& p)
     : AudioProcessorEditor (&p), proc (p),
       mode (p.apvts, "mode", { juce::String (juce::CharPointer_UTF8 ("BUILD  \xe2\x86\x91")), juce::String (juce::CharPointer_UTF8 ("FALL  \xe2\x86\x93")) }),
-      input (p.apvts, "in_gain", "INPUT"), output (p.apvts, "out_gain", "OUTPUT"),
-      presetBar (p), display (p), trigger (p), risers (p, false), sweeps (p, true), motion (p), drums (p), launch (p), controller (p),
+      output (p.apvts, "out_gain", "OUTPUT"),
+      presetBar (p), display (p), trigger (p), risers (p, false), sweeps (p, true), motion (p), drums (p), controller (p),
       buildLock ([&p] { return p.isLocked (0); }, [&p] (bool b) { p.setLocked (0, b); })
 {
     setLookAndFeel (&lnf);
@@ -16,19 +16,18 @@ Elv8AudioProcessorEditor::Elv8AudioProcessorEditor (Elv8AudioProcessor& p)
     addAndMakeVisible (board);
     Learnable::host() = this;
 
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &mode, &input, &output, &presetBar, &display, &trigger,
-                                                                         &risers, &sweeps, &motion, &drums, &launch, &controller, &buildLock })
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &mode, &output, &presetBar, &display, &trigger,
+                                                                         &risers, &sweeps, &motion, &drums, &controller, &buildLock })
         board.addAndMakeVisible (c);
     board.addAndMakeVisible (overlay);
 
     mode.setFontSize (12.0f);
     mode.gap = 4;
     for (auto* b : mode.buttons) b->getProperties().set ("radius", 8.0);
-    for (auto* k : { &input, &output }) { k->titleSize = 7.5f; k->valueSize = 8.5f; k->titleH = 12; k->valueH = 13; }
+    for (auto* k : { &output }) { k->titleSize = 7.5f; k->valueSize = 8.5f; k->titleH = 12; k->valueH = 13; }
     buildLock.setTooltip ("LOCK: RANDOMISE leaves LENGTH and CURVE alone while it's locked.");
 
     mode.setBounds (504, 22, 140, 32);
-    input.setBounds (834, 4, 58, 68);
     output.setBounds (910, 4, 58, 68);
     presetBar.setBounds (16, 82, 968, 26);
     display.setBounds (16, 118, 968, 256);
@@ -38,8 +37,7 @@ Elv8AudioProcessorEditor::Elv8AudioProcessorEditor (Elv8AudioProcessor& p)
     sweeps.setBounds (338, 438, 312, 232);
     motion.setBounds (660, 438, 324, 232);
     drums.setBounds (16, 680, 968, 120);
-    launch.setBounds (16, 810, 540, 132);
-    controller.setBounds (566, 810, 418, 132);
+    controller.setBounds (16, 810, 968, 132);
     overlay.setBounds (0, 0, designW, designH);
 
     // the ELV8 logo opens About: the version, and how to use ELV8 with a MIDI controller
@@ -99,7 +97,6 @@ void Elv8AudioProcessorEditor::learnMenu (const std::string& id, juce::Component
     const int cc = proc.ccFor (id);
     m.addItem (1, "MIDI learn: turn a knob to move this");
     if (cc >= 0) m.addItem (2, "Forget CC " + juce::String (cc));
-    if (id == "go" || id == "trig_note") m.addItem (4, "Learn the GO key: play a key or pad");
     m.addSeparator();
     m.addItem (3, "Clear all MIDI learn");
     juce::Component::SafePointer<Elv8AudioProcessorEditor> safe (this);
@@ -110,7 +107,6 @@ void Elv8AudioProcessorEditor::learnMenu (const std::string& id, juce::Component
         if (r == 1) safe->proc.learnFor (pid);
         if (r == 2) safe->proc.forget (pid);
         if (r == 3) safe->proc.clearMidiMap();
-        if (r == 4) safe->proc.learnGoKey (true);
         safe->overlay.repaint();
     });
 }
@@ -124,7 +120,6 @@ void Elv8AudioProcessorEditor::timerCallback()
     sweeps.update();
     motion.update();
     drums.update();
-    launch.update();
     controller.update();
 
     auto& e = proc.getEngine();
@@ -134,7 +129,7 @@ void Elv8AudioProcessorEditor::timerCallback()
     auto i = hoverText();
     if (i.isEmpty())
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
-                              : "Pick risers, sweeps and the drum roll, drag their bars to set where each one plays, then hit GO. Everything lands on the drop.";
+                              : "Play any key: risers, sweeps and the drum roll build up in that key and land on the drop. Drag their bars to set where each one plays.";
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (680, 18, 130, 44); }
     if (i != info) { info = i; board.repaint (16, 952, 968, 24); }
 
@@ -198,7 +193,8 @@ mcea::AboutInfo Elv8AudioProcessorEditor::makeAboutInfo()
     for (size_t k = 0; k < 8 && k < paramDefs().size(); ++k) eight.add (paramDefs()[k].name);
     i.tips = mcea::standardMidiTips ("ELV8", eight,
         "Press MIDI at the top, click a control, then turn a knob, fader or button on your controller. Or right-click any control and pick MIDI learn.",
-        "Right-click a control to forget its knob, or pick Clear all MIDI learn.");
+        "Right-click a control to forget its knob, or pick Clear all MIDI learn.",
+        "Drop ELV8 on a MIDI track and play: your keyboard reaches it with no routing. Any key you play starts a build in that key; play a key again to stop it.");
     auto& s = i.style;
     s.card = col::panel; s.edge = col::edge;
     s.ink = col::ink; s.label = col::label; s.muted = col::muted;

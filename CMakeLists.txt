@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(ELV8 VERSION 0.3.0 LANGUAGES C CXX)
+project(ELV8 VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -38,17 +38,17 @@ if(ELV8_BUILD_PLUGIN)
         COMPANY_NAME "McEastlandAudio"
         BUNDLE_ID com.mceastlandaudio.elv8
         PLUGIN_MANUFACTURER_CODE McEm
-        PLUGIN_CODE Elv8
+        # 0.4 made ELV8 an instrument. Its plugin code changed with it (Elv8 was the 0.1-0.3 audio effect), so a host sees
+        # a new instrument rather than an effect that turned into something else.
+        PLUGIN_CODE ElvI
         FORMATS ${ELV8_FORMATS}
-        IS_SYNTH FALSE
+        IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
         IS_MIDI_EFFECT FALSE
         EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-        MICROPHONE_PERMISSION_ENABLED TRUE
-        MICROPHONE_PERMISSION_TEXT "ELV8 listens to your audio input so it can play builds over your track."
-        VST3_CATEGORIES Fx
-        AU_MAIN_TYPE kAudioUnitType_MusicEffect
+        VST3_CATEGORIES Instrument
+        AU_MAIN_TYPE kAudioUnitType_MusicDevice
         ICON_BIG Resources/icon/ELV8-icon-1024.png
         ICON_SMALL Resources/icon/ELV8-icon-256.png
         COPY_PLUGIN_AFTER_BUILD FALSE)

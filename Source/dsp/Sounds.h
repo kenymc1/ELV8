@@ -1,5 +1,5 @@
 #pragma once
-// ELV8 - the built-in sounds: 16 risers, 12 sweeps and the impacts on the drop. All made from oscillators,
+// ELV8 - the built-in sounds: 24 risers, 18 sweeps and the impacts on the drop. All made from oscillators,
 // noise and filters as they play, so nothing is loaded from disk.
 #include "Common.h"
 #include "DrumSample.h"
@@ -68,10 +68,13 @@ struct Voice
     float stepHz = 220.0f;
     int counter = 0;
     int lastSound = -1;
+    DelayLine comb;          // Jet Flyby
+    int holdCount = 0;       // Crush Rise: samples left on the held value
 
     void prepare (double rate, uint32_t seed)
     {
         sr = rate;
+        comb.prepare ((int) (rate * 0.02));
         rnd.state = 0x12345678u ^ seed; rnd2.state = 0x9e3779b9u ^ (seed * 2654435761u);
         reset();
     }
@@ -84,6 +87,7 @@ struct Voice
         ph.fill (0.0);
         walk = walkTarget = 0.0f; pink[0] = pink[1] = 0.0f;
         lastHit = -1; hitT = 1.0e9; kickPh = 0.0; counter = 0; lastSound = -1;
+        comb.reset(); holdCount = 0;
     }
     /** True on the samples where filters should be re-tuned (every 32 samples, and when the sound changes). */
     inline bool tick (int sound) noexcept
@@ -289,6 +293,122 @@ struct Voice
                 ol = orr = a * f1.process (s, 0).lp;
                 break;
             }
+            case 16:  // Reese Rise: two detuned saws growling and phasing, climbing two octaves
+            {
+                const double f = keyedHz (55.0, key) * std::pow (2.0, keyedOctaves (2.0, key) * p);
+                if (up) f1.set (sr, std::min (14000.0, f * (3.0 + 10.0 * p)), 1.1);
+                const double det = 1.0 + 0.010 + 0.006 * p;
+                const float s0 = saws[0].next (f, sr), s1 = saws[1].next (f * det, sr), s2 = saws[2].next (f / det, sr);
+                const float a = std::pow (p, 1.3f) * 0.4f;
+                ol = a * std::tanh (1.8f * f1.process (s0 + 0.8f * s1, 0).lp);
+                orr = a * std::tanh (1.8f * f1.process (s0 + 0.8f * s2, 1).lp);
+                break;
+            }
+            case 17:  // Wobble Rise: a bass wobble that speeds up into the drop
+            {
+                const double f = keyedHz (55.0, key) * std::pow (2.0, keyedOctaves (1.0, key) * p);
+                const double rate = rollRate (p, 1.0);
+                const double wph = c.beat * rate - std::floor (c.beat * rate);
+                const float lfo = 0.5f - 0.5f * std::cos (kTwoPi * (float) wph);
+                if (up) f1.set (sr, 120.0 * std::pow (2.0, 5.5 * lfo * (0.6 + 0.4 * p)), 4.0);
+                const float src = saws[0].next (f, sr) + 0.7f * sq.next (f * 0.5, sr) + 0.5f * saws[1].next (f * 1.006, sr);
+                const float a = (0.25f + 0.75f * std::pow (p, 1.2f)) * 0.42f;
+                const float o = std::tanh (1.6f * f1.process (src, 0).lp);
+                ol = orr = a * o;
+                break;
+            }
+            case 18:  // Arp Rise: a plucky arpeggio climbing faster and higher
+            {
+                const double rate = rollRate (p, 2.0);
+                const double t = rollTime (c, rate);
+                if (t < 1.5 / sr)  // a new step: rollTime has just moved lastHit on
+                {
+                    static const float notes[] = { 0.0f, 7.0f, 12.0f, 19.0f };
+                    const float semi = notes[(size_t) (std::max (0LL, lastHit) % 4)] + 12.0f * std::floor (2.0f * std::min (p, 0.99f));
+                    stepHz = (float) keyedHz (220.0, key) * std::pow (2.0f, semi / 12.0f);
+                }
+                const float env = std::exp (-(float) t / (0.09f - 0.05f * p));
+                if (up) f1.set (sr, std::min (15000.0, (double) stepHz * (2.0 + 10.0 * env)), 1.4);
+                const float src = saws[0].next (stepHz, sr) + 0.5f * saws[1].next (stepHz * 1.004, sr);
+                const float a = (0.3f + 0.7f * p) * 0.4f * env;
+                ol = a * f1.process (src, 0).lp; orr = a * f1.process (src, 1).lp;
+                break;
+            }
+            case 19:  // Stab Roll: chord stabs that speed up like a snare roll
+            {
+                const double t = rollTime (c, rollRate (p, 1.0));
+                const double f = keyedHz (220.0, key) * std::pow (2.0, (double) std::floor (2.0f * std::min (p, 0.99f)) * 0.5);
+                const float env = std::exp (-(float) t / 0.07f);
+                if (up) f1.set (sr, std::min (16000.0, f * (3.0 + 9.0 * p)), 1.0);
+                const float chord = saws[0].next (f, sr) + 0.8f * saws[1].next (f * 1.4983, sr) + 0.7f * saws[2].next (f * 2.0, sr)
+                                  + 0.5f * saws[3].next (f * 1.003, sr);
+                const float a = (0.3f + 0.7f * std::pow (p, 0.8f)) * 0.3f * env;
+                ol = a * f1.process (chord, 0).lp; orr = a * f1.process (chord, 1).lp;
+                break;
+            }
+            case 20:  // Vowel Rise: a synth that "talks" from ooh to aah, climbing an octave
+            {
+                const double f = keyedHz (110.0, key) * std::pow (2.0, (double) p);
+                if (up)
+                {
+                    const double q = (double) p;
+                    f1.set (sr, 300.0 + 430.0 * q, 8.0); f2.set (sr, 870.0 + 220.0 * q, 9.0); f3.set (sr, 2240.0 + 200.0 * q, 10.0);
+                }
+                const float src0 = saws[0].next (f, sr), src1 = saws[1].next (f * 1.005, sr);
+                const float a = std::pow (p, 1.2f) * 0.3f;
+                ol = a * (f1.process (src0, 0).bp + 0.6f * f2.process (src0, 0).bp + 0.25f * f3.process (src0, 0).bp);
+                orr = a * (f1.process (src1, 1).bp + 0.6f * f2.process (src1, 1).bp + 0.25f * f3.process (src1, 1).bp);
+                break;
+            }
+            case 21:  // Tape Spin-Up: a tape motor getting up to speed
+            {
+                const double speed = 0.04 + 0.96 * (double) (p * p);
+                ph[7] += 0.9 / sr; ph[7] -= std::floor (ph[7]);
+                const double wow = 1.0 + 0.02 * (1.0 - speed) * std::sin (kTwoPi * (float) ph[7]);
+                const double f = 220.0 * speed * wow;
+                if (up) { f1.set (sr, std::max (80.0, std::min (12000.0, f * 5.0)), 0.8); lp1.setCutoff (sr, 1500.0 + 8000.0 * speed); }
+                const float tone = saws[0].next (f, sr) + 0.6f * saws[1].next (f * 1.5, sr) + 0.4f * saws[2].next (f * 0.5, sr);
+                const float a = (0.2f + 0.8f * p) * 0.35f;
+                ol = a * (f1.process (tone, 0).lp + 0.25f * lp1.process (rnd.nextBipolar(), 0));
+                orr = a * (f1.process (tone, 1).lp + 0.25f * lp1.process (rnd2.nextBipolar(), 1));
+                break;
+            }
+            case 22:  // Crush Rise: crushed, lo-fi noise and saw that open up clean
+            {
+                const double f = keyedHz (110.0, key) * std::pow (2.0, (double) p);
+                const float src0 = 0.6f * rnd.nextBipolar() + 0.5f * saws[0].next (f, sr);
+                const float src1 = 0.6f * rnd2.nextBipolar() + 0.5f * saws[1].next (f * 1.005, sr);
+                const int hold = std::max (1, (int) std::lround (sr / (1200.0 * std::pow (30.0, (double) p))));
+                if (--holdCount <= 0)
+                {
+                    holdCount = hold;
+                    const float steps = std::pow (2.0f, 2.0f + 10.0f * p);
+                    pink[0] = std::round (src0 * steps) / steps;
+                    pink[1] = std::round (src1 * steps) / steps;
+                }
+                if (up) f1.set (sr, 1200.0 * std::pow (2.0, 4.0 * p), 0.8);
+                const float a = std::pow (p, 1.1f) * 0.35f;
+                ol = a * f1.process (pink[0], 0).lp; orr = a * f1.process (pink[1], 1).lp;
+                break;
+            }
+            case 23:  // String Swell: an orchestral string crescendo
+            {
+                const double f = keyedHz (220.0, key);
+                ph[7] += 5.0 / sr; ph[7] -= std::floor (ph[7]);
+                const double vib = 1.0 + 0.004 * (0.3 + 0.7 * p) * std::sin (kTwoPi * (float) ph[7]);
+                if (up) f1.set (sr, 700.0 * std::pow (2.0, 3.8 * p), 0.7);
+                float sl = 0.0f, sr2 = 0.0f;
+                static const double ratio[] = { 1.0, 1.0, 1.4983, 2.0, 2.0, 0.5, 1.4983 };
+                static const double detune[] = { -0.004, 0.003, 0.002, -0.003, 0.004, 0.0, -0.002 };
+                for (int k = 0; k < 7; ++k)
+                {
+                    const float s = saws[(size_t) k].next (f * ratio[k] * (1.0 + detune[k]) * vib, sr);
+                    if (k % 2 == 0) sl += s; else sr2 += s;
+                }
+                const float a = std::pow (p, 2.0f) * 0.16f;
+                ol = a * f1.process (sl, 0).lp; orr = a * f1.process (sr2, 1).lp;
+                break;
+            }
             default:  // Wind: howling air that rises in pitch
             {
                 if ((counter & 1023) == 1) walkTarget = rnd2.nextBipolar();
@@ -400,6 +520,71 @@ struct Voice
                     o[ch] = 0.3f * (n[ch] + y);
                 }
                 ol = o[0]; orr = o[1];
+                break;
+            }
+            case 12:  // Tape Stop: everything slows to a halt
+            {
+                const double speed = (1.0 - (double) u) * (1.0 - (double) u);
+                const double f = 220.0 * std::max (0.01, speed);
+                if (up) f1.set (sr, std::max (60.0, std::min (12000.0, f * 6.0 * fm)), 0.8);
+                const float tone = saws[0].next (f, sr) + 0.6f * saws[1].next (f * 1.5, sr) + 0.5f * saws[2].next (f * 0.5, sr);
+                const float a = 0.35f * std::min (1.0f, (1.0f - u) * 6.0f);
+                ol = a * f1.process (tone, 0).lp; orr = a * f1.process (tone, 1).lp;
+                break;
+            }
+            case 13:  // Jet Flyby: a flanged jet passing overhead
+            {
+                const float pass = std::sin (kPi * u);
+                const float d = (float) (sr * (0.0006 + 0.009 * (0.5 + 0.5 * std::cos (kPi * u))));
+                const float n0 = rnd.nextBipolar(), n1 = rnd2.nextBipolar();
+                const float c0 = comb.read (0, d), c1 = comb.read (1, d * 1.03f);
+                comb.write (n0 + 0.82f * c0, n1 + 0.82f * c1); comb.advance();
+                if (up) lp1.setCutoff (sr, std::min (18000.0, (2500.0 + 9000.0 * pass) * fm));
+                const float a = 0.30f * (0.15f + 0.85f * pass * pass);
+                ol = a * lp1.process (n0 + c0, 0); orr = a * lp1.process (n1 + c1, 1);
+                break;
+            }
+            case 14:  // Filter Fall: a bright sound closing down to dark
+            {
+                if (up) f1.set (sr, std::max (80.0, 16000.0 * std::pow (2.0, -7.0 * (double) u) * fm), 2.2);
+                const float src0 = 0.5f * (saws[0].next (110.0, sr) + saws[1].next (110.7, sr)) + 0.4f * rnd.nextBipolar();
+                const float src1 = 0.5f * (saws[2].next (109.4, sr) + saws[3].next (165.2, sr)) + 0.4f * rnd2.nextBipolar();
+                ol = 0.32f * f1.process (src0, 0).lp; orr = 0.32f * f1.process (src1, 1).lp;
+                break;
+            }
+            case 15:  // Space Pass: a sci-fi ship sweeping across from left to right
+            {
+                const double f = 520.0 * std::pow (2.0, 0.6 * (0.5 - (double) u)) * fm;   // doppler: higher coming, lower going
+                ph[7] += 7.0 / sr; ph[7] -= std::floor (ph[7]);
+                const float hum = sine (0, f * (1.0 + 0.01 * std::sin (kTwoPi * (float) ph[7]))) + 0.4f * sine (1, f * 2.01) + 0.25f * sq.next (f * 0.5, sr);
+                if (up) f1.set (sr, 900.0 * fm, 1.5);
+                const float air = f1.process (rnd.nextBipolar(), 0).bp * f1.k;
+                const float pass = std::sin (kPi * u);
+                const float s = (0.5f * hum + 0.4f * air) * (0.1f + 0.9f * pass) * 1.1f;
+                const float pan = u;
+                ol = s * std::cos (0.5f * kPi * pan); orr = s * std::sin (0.5f * kPi * pan);
+                break;
+            }
+            case 16:  // Echo Fall: a whoosh that falls away in tempo echoes
+            {
+                const float pos = u * 8.0f;
+                const int k = std::min (7, (int) pos);
+                const float t = pos - (float) k;
+                const float burst = std::exp (-t * 5.0f) * std::pow (0.72f, (float) k);
+                if (up) f1.set (sr, 6000.0 * std::pow (2.0, -0.5 * k) * fm, 1.2);
+                const float a = 7.0f * burst * f1.k;
+                const bool left = (k % 2) == 0;
+                const float n = f1.process (rnd.nextBipolar(), 0).bp;
+                ol = a * n * (left ? 1.0f : 0.45f); orr = a * n * (left ? 0.45f : 1.0f);
+                break;
+            }
+            case 17:  // Rumble Down: a low rumble that sinks under the drop
+            {
+                if (up) { f1.set (sr, std::max (40.0, 260.0 * std::pow (2.0, -2.2 * (double) u) * fm), 1.4); }
+                const float sub = std::tanh (1.5f * sine (0, 70.0 * std::pow (2.0, -1.2 * (double) u)));
+                const float rum0 = f1.process (rnd.nextBipolar(), 0).lp, rum1 = f1.process (rnd2.nextBipolar(), 1).lp;
+                const float a = 0.6f * std::min (1.0f, (1.0f - u) * 4.0f + 0.2f);
+                ol = a * (0.55f * sub + 1.6f * rum0); orr = a * (0.55f * sub + 1.6f * rum1);
                 break;
             }
             default:  // Static: crackly bursts

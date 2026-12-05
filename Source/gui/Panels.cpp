@@ -16,150 +16,104 @@ void numberBadge (juce::Graphics& g, juce::Rectangle<float> r, int n, bool blue,
 }
 }
 
-// ============================================================================ NoteBox
-NoteBox::NoteBox (Elv8AudioProcessor& p) : Learnable (*this, "trig_note"), proc (p)
+// ============================================================================ KeysStrip (KEYS)
+namespace
 {
-    attach = std::make_unique<juce::ParameterAttachment> (*p.apvts.getParameter ("trig_note"), [this] (float v) { note = (int) std::lround (v); repaint(); });
-    attach->sendInitialUpdate();
-    setTooltip (def ("trig_note").tip);
+constexpr int kWhites[] = { 0, 2, 4, 5, 7, 9, 11 };
+bool isBlack (int k) { k %= 12; return k == 1 || k == 3 || k == 6 || k == 8 || k == 10; }
+constexpr int kOctaves = 3;
+const juce::Rectangle<float> kKeys (262.0f, 6.0f, 520.0f, 32.0f);
+}
+
+KeysStrip::KeysStrip (Elv8AudioProcessor& p) : proc (p), onBar (p.apvts, "on_bar", "ON BAR")
+{
+    onBar.getProperties().set ("radius", 11.0);
+    onBar.getProperties().set ("fontSize", 10.0f);
+    onBar.setTooltip (def ("on_bar").tip);
+    addAndMakeVisible (onBar);
     setMouseCursor (juce::MouseCursor::PointingHandCursor);
 }
 
-void NoteBox::update()
+void KeysStrip::resized() { onBar.setBounds (884, 11, 72, 22); }
+
+juce::Rectangle<float> KeysStrip::keyRect (int n) const
 {
-    const int h = proc.getKeyHits();
-    flash = h != hitsSeen ? 1.0f : flash * 0.8f;
-    hitsSeen = h;
-    const bool l = proc.isLearningKey();
-    if (l != learning || flash > 0.02f) { learning = l; repaint(); }
+    const float ww = kKeys.getWidth() / (7.0f * kOctaves);
+    const int oct = n / 12, k = n % 12;
+    if (! isBlack (k))
+    {
+        int w = 0;
+        while (kWhites[w] != k) ++w;
+        return { kKeys.getX() + (float) (oct * 7 + w) * ww, kKeys.getY(), ww, kKeys.getHeight() };
+    }
+    int w = 0;
+    while (kWhites[w] != k - 1) ++w;
+    const float bw = ww * 0.6f;
+    return { kKeys.getX() + (float) (oct * 7 + w + 1) * ww - bw * 0.5f, kKeys.getY(), bw, kKeys.getHeight() * 0.6f };
 }
 
-void NoteBox::paint (juce::Graphics& g)
+int KeysStrip::keyAt (juce::Point<float> pt) const
 {
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (col::panel2.interpolatedWith (col::lo, flash * 0.5f));
-    g.fillRoundedRectangle (r, 6.0f);
-    g.setColour (learning ? col::acc : (isMouseOver() ? col::edge.brighter (0.5f) : col::edge));
-    g.drawRoundedRectangle (r, 6.0f, learning ? 1.4f : 1.0f);
-    if (learning) text (g, r.getCentreX(), r.getCentreY() - 5.0f, "PLAY A KEY", col::acc, 8.0f, W::bold, 0, 1.0f);
-    else text (g, r.getCentreX(), r.getCentreY() - 7.0f, noteName (note), col::ink, 11.5f, W::bold, 0);
+    for (int n = 0; n < 12 * kOctaves; ++n) if (isBlack (n) && keyRect (n).contains (pt)) return n;
+    for (int n = 0; n < 12 * kOctaves; ++n) if (! isBlack (n) && keyRect (n).contains (pt)) return n;
+    return -1;
 }
 
-void NoteBox::mouseDown (const juce::MouseEvent& e)
+void KeysStrip::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) return;
-    juce::PopupMenu m;
-    m.addItem (1, proc.isLearningKey() ? "Stop listening" : "LEARN: play the key or pad you want");
-    m.addSeparator();
-    for (int oct = -2; oct <= 8; ++oct)
-    {
-        juce::PopupMenu sub;
-        for (int k = 0; k < 12; ++k)
-        {
-            const int n = (oct + 2) * 12 + k;
-            if (n > 127) break;
-            sub.addItem (100 + n, noteName (n), true, n == note);
-        }
-        m.addSubMenu ("Octave " + juce::String (oct), sub, true, nullptr, note / 12 == oct + 2);
-    }
-    juce::Component::SafePointer<NoteBox> safe (this);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [safe] (int r)
-    {
-        if (safe == nullptr || r <= 0) return;
-        if (r == 1) { safe->proc.learnGoKey (! safe->proc.isLearningKey()); safe->repaint(); return; }
-        if (r >= 100 && safe->attach) safe->attach->setValueAsCompleteGesture ((float) (r - 100));
-    });
-}
-
-// ============================================================================ SidechainMeter
-SidechainMeter::SidechainMeter (Elv8AudioProcessor& p) : Learnable (*this, "sc_thresh"), proc (p)
-{
-    attach = std::make_unique<juce::ParameterAttachment> (*p.apvts.getParameter ("sc_thresh"), [this] (float v) { thresh = v; repaint(); });
-    attach->sendInitialUpdate();
-    setTooltip (def ("sc_thresh").tip + " Drag the marker. Route your kick to ELV8's sidechain input.");
-    setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
-    history.fill (-100.0f);
-}
-
-float SidechainMeter::xAt (float db) const { return 4.0f + (float) (getWidth() - 8) * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); }
-float SidechainMeter::dbAt (float x) const { return juce::jlimit (-48.0f, 0.0f, -60.0f + 60.0f * (x - 4.0f) / (float) (getWidth() - 8)); }
-
-void SidechainMeter::mouseDown (const juce::MouseEvent& e) { if (! e.mods.isPopupMenu() && attach) { attach->beginGesture(); mouseDrag (e); } }
-void SidechainMeter::mouseDrag (const juce::MouseEvent& e) { if (! e.mods.isPopupMenu() && attach) attach->setValueAsPartOfGesture (dbAt ((float) e.x)); }
-void SidechainMeter::mouseUp (const juce::MouseEvent& e) { if (! e.mods.isPopupMenu() && attach) attach->endGesture(); }
-void SidechainMeter::mouseDoubleClick (const juce::MouseEvent&) { if (attach) attach->setValueAsCompleteGesture (def ("sc_thresh").def); }
-
-void SidechainMeter::update()
-{
-    auto& e = proc.getEngine();
-    level = e.sidechainDb.load();
-    history[(size_t) head] = level;
-    head = (head + 1) % (int) history.size();
-    const int f = e.fireCount.load();
-    flash = f != fires ? 1.0f : flash * 0.8f;
-    fires = f;
+    const int n = keyAt (e.position);
+    if (n < 0) return;
+    pressed = n;
+    proc.playKey (n % 12);
     repaint();
 }
 
-void SidechainMeter::paint (juce::Graphics& g)
+void KeysStrip::update()
 {
-    auto r = getLocalBounds().toFloat().reduced (0.5f);
-    g.setColour (col::bg);
-    g.fillRoundedRectangle (r, 4.0f);
-    g.setColour (col::edge);
-    g.drawRoundedRectangle (r, 4.0f, 1.0f);
-    // the last second and a half as ticks, newest on the right
-    const int n = (int) history.size();
-    for (int i = 0; i < n; ++i)
-    {
-        const float v = history[(size_t) ((head + i) % n)];
-        const float h = juce::jlimit (0.0f, 1.0f, (v + 60.0f) / 60.0f) * (r.getHeight() - 6.0f);
-        const float x = r.getX() + 4.0f + (r.getWidth() - 8.0f) * (float) i / (float) (n - 1);
-        g.setColour (v > thresh ? col::acc : col::muted.withAlpha (0.6f));
-        g.fillRect (x - 0.6f, r.getBottom() - 3.0f - h, 1.2f, std::max (1.0f, h));
-    }
-    const float tx = xAt (thresh);
-    g.setColour (col::acc.interpolatedWith (juce::Colours::white, flash * 0.6f));
-    g.fillRect (tx - 1.0f, r.getY() + 1.0f, 2.0f, r.getHeight() - 2.0f);
+    const int h = proc.getKeyHits();
+    const float f = h != hitsSeen ? 1.0f : flash * 0.8f;
+    hitsSeen = h;
+    const int k = (int) std::lround (proc.getPlain ("riser_key"));
+    if (k != shownKey || f > 0.02f || flash > 0.02f) { shownKey = k; flash = f; repaint(); }
 }
 
-// ============================================================================ TriggerStrip
-TriggerStrip::TriggerStrip (Elv8AudioProcessor& p)
-    : proc (p), mode (p.apvts, "trigger"), key (p), meter (p), onBar (p.apvts, "on_bar", "ON BAR")
-{
-    mode.setFontSize (10.0f);
-    mode.gap = 6;
-    for (auto* b : mode.buttons) b->getProperties().set ("radius", 11.0);
-    onBar.getProperties().set ("radius", 11.0);
-    onBar.getProperties().set ("fontSize", 10.0f);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &mode, &key, &meter, &onBar }) addAndMakeVisible (c);
-}
-
-void TriggerStrip::resized()
-{
-    mode.setBounds (104, 11, 268, 22);
-    key.setBounds (450, 11, 56, 22);
-    meter.setBounds (604, 12, 150, 20);
-    onBar.setBounds (884, 11, 72, 22);
-}
-
-void TriggerStrip::update()
-{
-    key.update();
-    meter.update();
-    const int m = (int) std::lround (proc.getPlain ("trigger"));
-    if (m != shownMode) { shownMode = m; repaint(); }
-}
-
-void TriggerStrip::paint (juce::Graphics& g)
+void KeysStrip::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat(), false);
-    text (g, 16.0f, 15.5f, "TRIGGER", col::acc, 10.5f, W::extraBold, -1, 3.0f);
-    smallLabel (g, 444.0f, 18.0f, "KEY / PAD", 1, shownMode == 1 ? col::label : col::muted);
-    smallLabel (g, 598.0f, 18.0f, "SIDECHAIN IN", 1, shownMode == 2 ? col::label : col::muted);
-    text (g, 679.0f, 2.0f, "THRESH", col::faint, 6.0f, W::bold, 0, 1.2f);
-    static const char* hint[] = { "press GO or automate it", "your key or pad fires it", "a kick after a quiet bar" };
-    text (g, 764.0f, 16.0f, hint[juce::jlimit (0, 2, shownMode)], col::muted, 8.0f, W::regular);
+    text (g, 16.0f, 15.5f, "KEYS", col::acc, 10.5f, W::extraBold, -1, 3.0f);
+    text (g, 82.0f, 11.0f, "play any key: a build in that key", col::ink, 8.5f, W::bold);
+    text (g, 82.0f, 23.0f, "on your keyboard, in a MIDI clip, or click one here", col::muted, 7.5f, W::regular);
+
+    // every C, F, ... of the key you last played lights up, and flashes when it fires a build
+    const int key = shownKey - 1;   // -1: nothing played yet
+    auto drawKey = [&] (int n)
+    {
+        const auto kr = keyRect (n).reduced (isBlack (n) ? 0.0f : 0.6f, 0.0f);
+        const bool on = key >= 0 && n % 12 == key;
+        if (on)
+        {
+            g.setGradientFill (col::orange (kr));
+            g.fillRoundedRectangle (kr, 2.5f);
+            if (flash > 0.02f || n == pressed) { g.setColour (juce::Colours::white.withAlpha (std::max (flash, n == pressed ? 0.3f : 0.0f) * 0.5f)); g.fillRoundedRectangle (kr, 2.5f); }
+        }
+        else
+        {
+            g.setColour (isBlack (n) ? col::bg : col::panel2.brighter (0.25f));
+            g.fillRoundedRectangle (kr, 2.5f);
+        }
+        g.setColour (col::edge);
+        g.drawRoundedRectangle (kr, 2.5f, 1.0f);
+        if (n % 12 == 0)
+            text (g, kr.getCentreX(), kr.getBottom() - 11.0f, "C" + juce::String (n / 12 + 1), on ? col::onInk : col::muted, 6.5f, W::bold, 0);
+    };
+    for (int n = 0; n < 12 * kOctaves; ++n) if (! isBlack (n)) drawKey (n);
+    for (int n = 0; n < 12 * kOctaves; ++n) if (isBlack (n)) drawKey (n);
+
+    // the readout: which key you're in
+    smallLabel (g, 800.0f, 11.0f, "PLAYING", -1, col::label);
+    text (g, 800.0f, 21.0f, key >= 0 ? juce::String (keyNames()[(size_t) key + 1]).toUpperCase() : juce::String ("-"),
+          key >= 0 ? col::acc : col::faint, 13.0f, W::extraBold, -1, 1.0f);
 }
 
 // ============================================================================ LayerRow
@@ -239,7 +193,7 @@ LayerPanel::LayerPanel (Elv8AudioProcessor& p, bool sw)
         }
         more.getProperties().set ("fontSize", 8.0f);
         more.getProperties().set ("radius", 9.0);
-        more.setTooltip ("All 16 risers.");
+        more.setTooltip ("All " + juce::String (kNumRiserSounds) + " risers.");
         more.onClick = [this]
         {
             juce::PopupMenu m;
@@ -251,21 +205,19 @@ LayerPanel::LayerPanel (Elv8AudioProcessor& p, bool sw)
             });
         };
         addAndMakeVisible (more);
-        key = std::make_unique<ChoiceBox> (p.apvts, "riser_key");
-        key->format = [] (int k) { return k == 0 ? juce::String ("FREE") : juce::String (keyNames()[(size_t) juce::jlimit (0, 12, k)]); };
-        key->fontSize = 8.5f; key->big = true;
-        key->setTooltip (def ("riser_key").tip);
-        addAndMakeVisible (*key);
     }
     else
     {
-        impact = std::make_unique<ChoiceChips> (p.apvts, "impact", juce::StringArray { "NONE", "SUB BOOM", "CRASH", "GLITCH", "BIG HIT" });
-        impact->setFontSize (8.5f);
-        impact->gap = 4;
-        for (auto* b : impact->buttons) b->getProperties().set ("radius", 10.0);
-        tail = std::make_unique<LevelBar> (p.apvts, "tail");
-        addAndMakeVisible (*impact);
-        addAndMakeVisible (*tail);
+        lfoRate = std::make_unique<ChoiceChips> (p.apvts, "lfo_rate");
+        lfoShape = std::make_unique<ChoiceChips> (p.apvts, "lfo_shape", juce::StringArray { "SINE", "SQR", "SAW" });
+        depth = std::make_unique<LevelBar> (p.apvts, "lfo_depth");
+        grows = std::make_unique<ParamToggle> (p.apvts, "lfo_grows", "GROWS");
+        lfoRate->setBlue(); lfoRate->setFontSize (8.5f); lfoRate->gap = 3;
+        lfoShape->setBlue(); lfoShape->setFontSize (8.0f); lfoShape->gap = 3;
+        depth->setBlue();
+        makeBlue (*grows); grows->getProperties().set ("fontSize", 8.0f);
+        for (juce::Component* c : std::initializer_list<juce::Component*> { lfoRate.get(), lfoShape.get(), depth.get(), grows.get() })
+            addAndMakeVisible (c);
     }
     on.getProperties().set ("fontSize", 8.5f);
     on.setTooltip (def (sweep ? "sweeps_on" : "risers_on").tip);
@@ -288,7 +240,6 @@ void LayerPanel::resized()
     for (int i = 0; i < kNumLayers; ++i) rows[(size_t) i]->setBounds (14, 46 + i * 42, 284, 38);
     lock.setBounds (288, 12, 14, 16);
     on.setBounds (238, 10, 42, 18);
-    if (key != nullptr) key->setBounds (180, 10, 52, 18);
     if (! sweep)
     {
         // two rows of chips, sized to their names
@@ -304,15 +255,22 @@ void LayerPanel::resized()
     }
     else
     {
-        impact->setBounds (14, 184, 284, 20);
-        tail->setBounds (48, 210, 248, 14);
+        lfoRate->setBounds (14, 184, 134, 18);
+        lfoShape->setBounds (152, 184, 92, 18);
+        grows->setBounds (248, 184, 50, 18);
+        depth->setBounds (52, 210, 160, 14);
     }
 }
 
 void LayerPanel::update()
 {
     for (auto& r : rows) r->update();
-    if (sweep) return;
+    if (sweep)
+    {
+        const float l = proc.getEngine().lfoNow.load();
+        if (std::abs (l - lfoNow) > 0.002f) { lfoNow = l; repaint (214, 202, 90, 26); }
+        return;
+    }
     const int t = rows[(size_t) selected]->type.value();
     if (t == shownType) return;
     shownType = t;
@@ -327,7 +285,7 @@ void LayerPanel::paint (juce::Graphics& g)
     panelTitle (g, 14.0f, 14.0f, sweep ? "SWEEPS" : "RISERS", sweep ? "whooshes and air, stack up to 3" : "built in, locked to tempo, stack up to 3", sweep ? -1 : 1);
     if (sweep)
     {
-        const juce::String pill = "12 SOUNDS";
+        const juce::String pill = juce::String (kNumSweepSounds) + " SOUNDS";
         const auto f = LnF::inter (W::bold, 7.0f, 1.4f);
         const float pw = juce::GlyphArrangement::getStringWidth (f, pill) + 16.0f;
         const juce::Rectangle<float> pr (232.0f - pw, 12.0f, pw, 15.0f);
@@ -335,101 +293,140 @@ void LayerPanel::paint (juce::Graphics& g)
         g.fillRoundedRectangle (pr, 7.5f);
         text (g, pr.getCentreX(), pr.getY() + 3.5f, pill, col::blueHi, 7.0f, W::bold, 0, 1.4f);
     }
-    else smallLabel (g, 176.0f, 15.0f, "KEY", 1);
     if (! sweep) smallLabel (g, 14.0f, 172.0f, "LIBRARY");
     else
     {
-        smallLabel (g, 14.0f, 172.0f, "IMPACT ON THE DROP");
-        smallLabel (g, 14.0f, 213.0f, "TAIL");
+        text (g, 14.0f, 168.0f, "LFO", col::blue, 9.0f, W::extraBold, -1, 2.5f);
+        text (g, 42.0f, 169.0f, "tempo-synced wobble on the sweeps", col::muted, 7.5f, W::regular);
+        smallLabel (g, 14.0f, 213.0f, "DEPTH");
+        // a little picture of the wave, moving with the LFO
+        const int shape = (int) std::lround (proc.getPlain ("lfo_shape"));
+        const float d = 0.25f + 0.75f * proc.getPlain ("lfo_depth") * 0.01f;
+        juce::Path wave;
+        const juce::Rectangle<float> wr (220.0f, 206.0f, 78.0f, 18.0f);
+        for (int i = 0; i <= 60; ++i)
+        {
+            const float u = (float) i / 60.0f;
+            const float y = wr.getCentreY() - elv8::lfoShape (shape, std::fmod (u * 3.0f, 1.0f)) * wr.getHeight() * 0.5f * d;
+            if (i == 0) wave.startNewSubPath (wr.getX(), y); else wave.lineTo (wr.getX() + u * wr.getWidth(), y);
+        }
+        g.setColour (col::blue.withAlpha (0.2f));
+        g.strokePath (wave, juce::PathStrokeType (4.0f));
+        g.setColour (col::blueHi);
+        g.strokePath (wave, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const float dotY = wr.getCentreY() - lfoNow * wr.getHeight() * 0.5f;
+        g.setColour (juce::Colours::white);
+        g.fillEllipse (wr.getRight() - 2.5f, juce::jlimit (wr.getY(), wr.getBottom(), dotY) - 2.5f, 5.0f, 5.0f);
     }
 }
 
-// ============================================================================ MotionPanel
-MotionPanel::MotionPanel (Elv8AudioProcessor& p)
-    : proc (p), filter (p.apvts, "filter", "FILTER"), wash (p.apvts, "wash", "WASH"), pitch (p.apvts, "pitch", "PITCH"),
-      filterType (p.apvts, "filter_type", { "HP", "LP", "BP" }), washType (p.apvts, "wash_type"),
-      lfoRate (p.apvts, "lfo_rate"), lfoShape (p.apvts, "lfo_shape", { "SINE", "SQR", "SAW" }), depth (p.apvts, "lfo_depth"),
-      grows (p.apvts, "lfo_grows", "GROWS"),
-      lock ([&p] { return p.isLocked (3); }, [&p] (bool b) { p.setLocked (3, b); }),
-      lfoLock ([&p] { return p.isLocked (4); }, [&p] (bool b) { p.setLocked (4, b); })
+// ============================================================================ ImpactsPanel
+namespace
 {
-    for (auto* k : { &filter, &wash, &pitch })
+const char* const kImpactNames[] = { "NONE", "SUB BOOM", "CRASH", "GLITCH", "BIG HIT" };
+const char* const kImpactTips[] = { "no hit, the build just stops", "a deep 808-style boom", "a wide cymbal crash",
+                                    "a stuttered, chopped hit", "boom and crash together" };
+}
+
+ImpactsPanel::ImpactsPanel (Elv8AudioProcessor& p)
+    : proc (p), level (p.apvts, "impact_level"), tail (p.apvts, "tail"),
+      lock ([&p] { return p.isLocked (3); }, [&p] (bool b) { p.setLocked (3, b); })
+{
+    for (int i = 0; i < 5; ++i)
     {
-        k->setBlue();
-        k->titleSize = 8.5f; k->valueSize = 10.0f; k->titleH = 15; k->valueH = 16;
+        auto* b = tiles.add (new juce::TextButton (kImpactNames[i]));
+        b->getProperties().set ("fontSize", 9.5f);
+        b->getProperties().set ("radius", 7.0);
+        b->setTooltip (juce::String ("IMPACT: ") + kImpactTips[i] + ".");
+        b->onClick = [this, i] { if (attach) attach->setValueAsCompleteGesture ((float) i); };
+        addAndMakeVisible (b);
     }
-    filter.format = [this] (float v)
+    attach = std::make_unique<juce::ParameterAttachment> (*p.apvts.getParameter ("impact"), [this] (float v)
     {
-        static const char* t[] = { "HP", "LP", "BP" };
-        return juce::String (t[juce::jlimit (0, 2, (int) std::lround (proc.getPlain ("filter_type")))]) + " " + juce::String (juce::roundToInt (v)) + "%";
-    };
-    filterType.setBlue(); filterType.setFontSize (8.0f); filterType.gap = 3;
-    washType.fontSize = 8.5f;
-    lfoRate.setBlue(); lfoRate.setFontSize (8.5f); lfoRate.gap = 3;
-    lfoShape.setBlue(); lfoShape.setFontSize (8.0f); lfoShape.gap = 3;
-    depth.setBlue();
-    makeBlue (grows); grows.getProperties().set ("fontSize", 8.0f);
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &filter, &wash, &pitch, &filterType, &washType, &lfoRate, &lfoShape,
-                                                                         &depth, &grows, &lock, &lfoLock })
-        addAndMakeVisible (c);
+        current = (int) std::lround (v);
+        for (int i = 0; i < tiles.size(); ++i) tiles[i]->setToggleState (i == current, juce::dontSendNotification);
+        repaint();
+    });
+    attach->sendInitialUpdate();
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &level, &tail, &lock }) addAndMakeVisible (c);
 }
 
-void MotionPanel::resized()
+void ImpactsPanel::resized()
 {
-    filter.setBounds (14, 44, 96, 88);
-    wash.setBounds (116, 44, 96, 88);
-    pitch.setBounds (218, 44, 96, 88);
-    filterType.setBounds (22, 134, 80, 16);
-    washType.setBounds (124, 134, 80, 16);
-    lock.setBounds (300, 12, 14, 16);
-    lfoLock.setBounds (296, 164, 12, 14);
-    lfoRate.setBounds (22, 182, 136, 17);
-    lfoShape.setBounds (164, 182, 96, 17);
-    grows.setBounds (266, 182, 44, 17);
-    depth.setBounds (60, 205, 150, 14);
+    lock.setBounds (298, 12, 14, 16);
+    // NONE on its own row of two with BIG HIT under the three sounds
+    const int w = 96, h = 30;
+    tiles[1]->setBounds (14, 44, w, h);
+    tiles[2]->setBounds (14 + w + 6, 44, w, h);
+    tiles[3]->setBounds (14 + 2 * (w + 6), 44, w, h);
+    tiles[4]->setBounds (14, 80, w * 2 + 6, h);
+    tiles[0]->setBounds (14 + 2 * (w + 6), 80, w, h);
+    level.setBounds (60, 178, 250, 14);
+    tail.setBounds (60, 204, 250, 14);
 }
 
-void MotionPanel::update()
+void ImpactsPanel::update()
 {
-    const float l = proc.getEngine().lfoNow.load();
-    if (std::abs (l - lfoNow) > 0.002f) { lfoNow = l; repaint (210, 198, 100, 26); }
-    filter.repaint();
+    const int d = proc.getEngine().dropCount.load();
+    const float f = d != drops ? 1.0f : flash * 0.88f;
+    drops = d;
+    if (f > 0.02f || flash > 0.02f) { flash = f; repaint (12, 116, getWidth() - 24, 54); }
 }
 
-void MotionPanel::paint (juce::Graphics& g)
+void ImpactsPanel::paint (juce::Graphics& g)
 {
     const auto r = getLocalBounds().toFloat();
     drawPanel (g, r, true, false);
-    panelTitle (g, 14.0f, 14.0f, "TRACK MOTION", "what the build does to your track", -1);
-    text (g, 266.0f, 137.0f, "by the drop", col::faint, 7.5f, W::regular, 0);
+    panelTitle (g, 14.0f, 14.0f, "IMPACTS", "the hit that lands on the drop", -1);
 
-    const juce::Rectangle<float> lfoBox (12.0f, 158.0f, r.getWidth() - 24.0f, 66.0f);
+    // a picture of the hit: a burst on the drop that rings out as long as the TAIL
+    const juce::Rectangle<float> pic (12.0f, 118.0f, r.getWidth() - 24.0f, 50.0f);
     g.setColour (col::panel2);
-    g.fillRoundedRectangle (lfoBox, 7.0f);
+    g.fillRoundedRectangle (pic, 7.0f);
     g.setColour (col::edge);
-    g.drawRoundedRectangle (lfoBox, 7.0f, 1.0f);
-    text (g, 22.0f, 164.0f, "LFO", col::blue, 9.5f, W::extraBold, -1, 2.5f);
-    text (g, 52.0f, 165.0f, "tempo-synced wobble on the sweeps", col::muted, 8.0f, W::regular);
-    smallLabel (g, 22.0f, 208.0f, "DEPTH");
-
-    // a little picture of the wave, moving with the LFO
-    const int shape = (int) std::lround (proc.getPlain ("lfo_shape"));
-    const float d = 0.25f + 0.75f * proc.getPlain ("lfo_depth") * 0.01f;
-    juce::Path wave;
-    const juce::Rectangle<float> wr (218.0f, 202.0f, 86.0f, 18.0f);
-    for (int i = 0; i <= 60; ++i)
+    g.drawRoundedRectangle (pic, 7.0f, 1.0f);
+    const float dropX = pic.getX() + 40.0f;
+    g.setColour (col::acc.withAlpha (0.55f));
+    g.drawVerticalLine ((int) dropX, pic.getY() + 6.0f, pic.getBottom() - 6.0f);
+    text (g, dropX - 5.0f, pic.getCentreY() - 4.0f, "DROP", col::acc, 7.0f, W::extraBold, 1, 1.0f);
+    if (current > 0)
     {
-        const float u = (float) i / 60.0f;
-        const float y = wr.getCentreY() - elv8::lfoShape (shape, std::fmod (u * 3.0f, 1.0f)) * wr.getHeight() * 0.5f * d;
-        if (i == 0) wave.startNewSubPath (wr.getX(), y); else wave.lineTo (wr.getX() + u * wr.getWidth(), y);
+        const float lvl = 0.45f + 0.55f * proc.getPlain ("impact_level") * 0.01f;
+        const float ring = 0.35f + 0.65f * proc.getPlain ("tail") * 0.01f;
+        const float len = (pic.getRight() - 10.0f - dropX) * ring;
+        juce::Path env;
+        const float cy = pic.getCentreY(), hh = (pic.getHeight() * 0.5f - 6.0f) * lvl;
+        env.startNewSubPath (dropX, cy);
+        for (int i = 0; i <= 80; ++i)
+        {
+            const float u = (float) i / 80.0f;
+            const float a = std::exp (-u * 2.4f) * hh;
+            const float wob = current == 3 ? ((i / 4) % 2 == 0 ? 1.0f : 0.35f) : 1.0f;   // GLITCH chops it up
+            env.lineTo (dropX + u * len, cy - a * wob);
+        }
+        for (int i = 80; i >= 0; --i)
+        {
+            const float u = (float) i / 80.0f;
+            const float a = std::exp (-u * 2.4f) * hh;
+            const float wob = current == 3 ? ((i / 4) % 2 == 0 ? 1.0f : 0.35f) : 1.0f;
+            env.lineTo (dropX + u * len, cy + a * wob);
+        }
+        env.closeSubPath();
+        g.setGradientFill (col::orange (pic));
+        g.setOpacity (0.55f + 0.45f * flash);
+        g.fillPath (env);
+        g.setOpacity (1.0f);
+        text (g, pic.getRight() - 10.0f, pic.getY() + 7.0f, kImpactNames[current], col::label, 7.5f, W::bold, 1, 1.2f);
     }
-    g.setColour (col::blue.withAlpha (0.2f));
-    g.strokePath (wave, juce::PathStrokeType (4.0f));
-    g.setColour (col::blueHi);
-    g.strokePath (wave, juce::PathStrokeType (1.4f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-    const float dotY = wr.getCentreY() - lfoNow * wr.getHeight() * 0.5f;
-    g.setColour (juce::Colours::white);
-    g.fillEllipse (wr.getRight() - 2.5f, juce::jlimit (wr.getY(), wr.getBottom(), dotY) - 2.5f, 5.0f, 5.0f);
+    else text (g, dropX + 14.0f, pic.getCentreY() - 5.0f, "no hit: the build just stops on the drop", col::faint, 8.0f, W::regular);
+    if (flash > 0.02f)
+    {
+        g.setColour (juce::Colours::white.withAlpha (flash * 0.18f));
+        g.fillRoundedRectangle (pic, 7.0f);
+    }
+
+    smallLabel (g, 14.0f, 181.0f, "LEVEL");
+    smallLabel (g, 14.0f, 207.0f, "TAIL");
 }
 
 // ============================================================================ DrumsPanel
@@ -622,110 +619,15 @@ void DrumsPanel::paint (juce::Graphics& g)
     juce::ignoreUnused (rr);
 }
 
-// ============================================================================ GoPad
-GoPad::GoPad (Elv8AudioProcessor& p) : Learnable (*this, "go"), proc (p)
-{
-    setTooltip (def ("go").tip);
-    setMouseCursor (juce::MouseCursor::PointingHandCursor);
-}
-
-void GoPad::mouseDown (const juce::MouseEvent& e)
-{
-    if (e.mods.isPopupMenu()) return;
-    down = true;
-    proc.pressGo();
-    repaint();
-}
-
-void GoPad::update()
-{
-    auto& e = proc.getEngine();
-    state = e.buildState.load();
-    progress = e.buildProgress.load();
-    const int d = e.dropCount.load();
-    flash = d != drops ? 1.0f : flash * 0.9f;
-    drops = d;
-    repaint();
-}
-
-void GoPad::paint (juce::Graphics& g)
-{
-    auto r = getLocalBounds().toFloat().reduced (1.0f);
-    for (int i = 4; i > 0; --i)
-    {
-        g.setColour (col::acc.withAlpha (0.04f + 0.05f * flash));
-        g.fillRoundedRectangle (r.expanded ((float) i * 1.5f), 10.0f + (float) i);
-    }
-    g.setGradientFill (col::orange (r, down ? 0.8f : 1.0f));
-    g.fillRoundedRectangle (r, 10.0f);
-    if (state == (int) Engine::Build::building)
-    {
-        // a darker band shows how far through the build you are
-        g.setColour (col::onInk.withAlpha (0.18f));
-        g.fillRoundedRectangle (r.withWidth (r.getWidth() * progress), 10.0f);
-    }
-    g.setColour (juce::Colours::white.withAlpha (0.18f + 0.4f * flash));
-    g.drawRoundedRectangle (r, 10.0f, 1.0f);
-    text (g, r.getCentreX(), r.getY() + 12.0f, "GO", col::onInk, 26.0f, W::displayBlack, 0, 0.5f);
-    const bool onBar = proc.getPlain ("on_bar") > 0.5f;
-    juce::String sub = onBar ? "STARTS ON THE NEXT BAR" : "STARTS THE MOMENT YOU PRESS";
-    if (state == (int) Engine::Build::armed) sub = "WAITING FOR THE BAR";
-    else if (state == (int) Engine::Build::building) sub = "BUILDING  " + juce::String (juce::roundToInt (progress * 100.0f)) + "%  ·  PRESS TO STOP";
-    else if (state == (int) Engine::Build::tail) sub = "DROP!";
-    text (g, r.getCentreX(), r.getBottom() - 18.0f, sub, col::onInk, 7.5f, W::extraBold, 0, 2.2f);
-}
-
-// ============================================================================ LaunchPanel
-LaunchPanel::LaunchPanel (Elv8AudioProcessor& p)
-    : proc (p), pad (p), tails (p.apvts, "tails", "TAILS"), loop (p.apvts, "loop", "LOOP"), mix (p.apvts, "mix", "MIX")
-{
-    for (auto* t : { &tails, &loop }) { t->getProperties().set ("radius", 11.0); t->getProperties().set ("fontSize", 10.0f); }
-    mix.titleSize = 9.0f; mix.valueSize = 11.0f; mix.titleH = 16; mix.valueH = 18;
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &pad, &tails, &loop, &mix }) addAndMakeVisible (c);
-}
-
-void LaunchPanel::resized()
-{
-    pad.setBounds (14, 48, 300, 74);
-    tails.setBounds (332, 98, 62, 22);
-    loop.setBounds (402, 98, 62, 22);
-    mix.setBounds (468, 30, 66, 96);
-}
-
-void LaunchPanel::update()
-{
-    pad.update();
-    const int bars = lengthBars ((int) std::lround (proc.getPlain ("length")));
-    const int trig = (int) std::lround (proc.getPlain ("trigger"));
-    const auto s = juce::String (bars) + (bars == 1 ? " bar" : " bars") + "|" + juce::String (trig) + "|" + noteName ((int) std::lround (proc.getPlain ("trig_note")))
-                 + (proc.getPlain ("mode") > 0.5f ? "F" : "B");
-    if (s != shown) { shown = s; repaint(); }
-}
-
-void LaunchPanel::paint (juce::Graphics& g)
-{
-    drawPanel (g, getLocalBounds().toFloat());
-    const int trig = (int) std::lround (proc.getPlain ("trigger"));
-    const auto key = noteName ((int) std::lround (proc.getPlain ("trig_note")));
-    const juce::String line = trig == 0 ? "tap it live, or draw GO in your automation"
-                            : trig == 1 ? "tap it live, or play " + key + " to fire it"
-                                        : "tap it live, or let the kick on the sidechain fire it";
-    panelTitle (g, 14.0f, 14.0f, "LAUNCH", line);
-    const int bars = lengthBars ((int) std::lround (proc.getPlain ("length")));
-    const bool fall = proc.getPlain ("mode") > 0.5f;
-    const auto barsText = juce::String (bars) + (bars == 1 ? " bar" : " bars");
-    text (g, 332.0f, 56.0f, fall ? "Hits first, falls away over " + barsText + "," : "Drop lands " + barsText + " later,", col::ink, 9.5f, W::regular);
-    text (g, 332.0f, 71.0f, "in time with your song.", col::ink, 9.5f, W::regular);
-}
-
-// ============================================================================ ControllerPanel
+// ============================================================================ ControllerPanel (FX)
 ControllerPanel::ControllerPanel (Elv8AudioProcessor& p) : proc (p)
 {
     const auto& defs = paramDefs();
     for (int i = 0; i < kNumControllerParams; ++i)
     {
-        auto* k = knobs.add (new Knob (p.apvts, defs[(size_t) i].id));
-        k->showTitle = false; k->showValue = false;
+        auto* k = knobs.add (new Knob (p.apvts, defs[(size_t) i].id, juce::String (defs[(size_t) i].name).toUpperCase()));
+        k->titleSize = 8.5f; k->valueSize = 10.0f; k->titleH = 15; k->valueH = 16;
+        if (i == 6 || i == 7) k->setBlue();   // the two movers
         addAndMakeVisible (k);
     }
     learn.getProperties().set ("outline", true);
@@ -739,30 +641,30 @@ ControllerPanel::ControllerPanel (Elv8AudioProcessor& p) : proc (p)
 
 void ControllerPanel::resized()
 {
-    learn.setBounds (300, 10, 104, 22);
-    for (int i = 0; i < knobs.size(); ++i) knobs[i]->setBounds (10 + i * 50, 58, 48, 40);
+    learn.setBounds (getWidth() - 118, 10, 104, 22);
+    const int n = knobs.size(), w = 84, x0 = 40, step = (getWidth() - 2 * x0 - w) / (n - 1);
+    for (int i = 0; i < n; ++i) knobs[i]->setBounds (x0 + i * step, 40, w, 84);
 }
 
 void ControllerPanel::update()
 {
     if (learn.getToggleState() != proc.isLearning()) learn.setToggleState (proc.isLearning(), juce::dontSendNotification);
-    const auto f = "GO on key " + noteName ((int) std::lround (proc.getPlain ("trig_note")));
-    if (f != footer) { footer = f; repaint(); }
 }
 
 void ControllerPanel::paint (juce::Graphics& g)
 {
     drawPanel (g, getLocalBounds().toFloat());
-    panelTitle (g, 14.0f, 14.0f, "CONTROLLER", "8 key controls land on any keyboard's knobs");
-    const auto& defs = paramDefs();
+    panelTitle (g, 14.0f, 14.0f, "FX", "on everything ELV8 plays, and the 8 knobs on your keyboard land here");
     for (int i = 0; i < knobs.size(); ++i)
     {
-        const float cx = 34.0f + (float) i * 50.0f;
-        numberBadge (g, { cx - 7.0f, 42.0f, 14.0f, 13.0f }, i + 1, false);
-        juce::String n = juce::String (defs[(size_t) i].name).toUpperCase();
-        if (n == "LFO DEPTH") n = "LFO";
-        text (g, cx, 100.0f, n, col::label, 7.0f, W::bold, 0, 1.2f);
+        const auto kb = knobs[i]->getBounds().toFloat();
+        numberBadge (g, { kb.getCentreX() - 34.0f, kb.getBottom() - 15.0f, 14.0f, 13.0f }, i + 1, i >= 6);
     }
-    text (g, 14.0f, 115.0f, footer + juce::String (juce::CharPointer_UTF8 ("  \xc2\xb7  right-click any control to learn it")), col::muted, 8.0f, W::regular);
+    // a divider before the two movers
+    const auto a = knobs[5]->getBounds().toFloat(), b = knobs[6]->getBounds().toFloat();
+    const float x = (a.getRight() + b.getX()) * 0.5f;
+    g.setColour (col::edge);
+    g.drawVerticalLine ((int) x, 46.0f, 118.0f);
+    smallLabel (g, b.getX() + 10.0f, 36.0f - 9.0f, "MOVEMENT", -1, col::blue);
 }
 } // namespace elv8::ui

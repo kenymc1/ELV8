@@ -1,5 +1,5 @@
 #pragma once
-// ELV8 - the whole sound engine: input -> track motion (filter, pitch, wash) -> risers, sweeps and the impact -> mix -> output.
+// ELV8 - the whole sound engine: risers, sweeps, the impact and the drum roll -> the FX row -> output.
 // A build clock locked to your song runs it all, so the drop lands on the bar.
 #include <atomic>
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -58,6 +58,7 @@ private:
     FilterFx filter;
     WashFx wash;
     PitchFx pitch;
+    MasterFx fx;
     std::array<Voice, kNumLayers> risers, sweeps;
     Impact impact;
     std::array<DrumVoice, 2> drums;   // kick, snare

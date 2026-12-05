@@ -45,14 +45,13 @@ private:
     elv8::ui::Elv8LookAndFeel lnf;
     Board board { *this };
     elv8::ui::ChoiceChips mode;
-    elv8::ui::Knob input, output;
+    elv8::ui::Knob output;
     elv8::ui::PresetBar presetBar;
     elv8::ui::Display display;
-    elv8::ui::TriggerStrip trigger;
+    elv8::ui::KeysStrip trigger;
     elv8::ui::LayerPanel risers, sweeps;
-    elv8::ui::MotionPanel motion;
+    elv8::ui::ImpactsPanel motion;
     elv8::ui::DrumsPanel drums;
-    elv8::ui::LaunchPanel launch;
     elv8::ui::ControllerPanel controller;
     elv8::ui::LockButton buildLock;
     LearnOverlay overlay { *this };
