@@ -157,7 +157,7 @@ int main (int argc, char** argv)
         auto* go = find (*inst, "Go");
         if (sr == 44100.0)
         {
-            CHECK (params.size() >= 40 && params.size() < 90, "%d ELV8 parameters exposed to the host", params.size());
+            CHECK (params.size() >= 40 && params.size() < 110, "%d ELV8 parameters exposed to the host", params.size());
             CHECK (inst->getName() == "ELV8", "name is ELV8");
             CHECK (inst->acceptsMidi(), "takes MIDI, so a key or pad can fire GO");
             CHECK (inst->getMainBusNumInputChannels() == 2 && inst->getMainBusNumOutputChannels() == 2, "stereo in, stereo out (%d in, %d out)",
@@ -360,6 +360,43 @@ int main (int argc, char** argv)
                            && value ("sweep1_drop") > 0.5f && std::abs (value ("snare_in") - 25.0f) < 0.5f,
                        "a set saved with ELV8 0.1 opens with its START choices as bars (riser 1 from %.0f%% to %.0f%%, sweep 1 after drop %.0f, snare from %.0f%%)",
                        value ("riser1_in"), value ("riser1_out"), value ("sweep1_drop"), value ("snare_in"));
+                applyState (*inst, {});
+            }
+
+            // a set saved with ELV8 0.2 has no MANUAL roll settings: it opens in AUTO, the way it played;
+            // a set saved with MANUAL keeps its blocks
+            {
+                auto valueIn = [] (const juce::MemoryBlock& st, const char* id)
+                {
+                    auto w = unwrap (st);
+                    if (w.plugin != nullptr)
+                        for (auto* e : w.plugin->getChildIterator())
+                            if (e->hasTagName ("PARAM") && e->getStringAttribute ("id") == id) return (float) e->getDoubleAttribute ("value");
+                    return -1.0f;
+                };
+                applyState (*inst, { { "roll_mode", 1.0f }, { "kick_at3", 60.0f }, { "snare_rate2", 3.0f }, { "kick_on", 1.0f } });
+                juce::MemoryBlock manualSet; inst->getStateInformation (manualSet);
+                inst->setStateInformation (manualSet.getData(), (int) manualSet.getSize());
+                pump (20);
+                juce::MemoryBlock again; inst->getStateInformation (again);
+                CHECK (valueIn (again, "roll_mode") > 0.5f && std::abs (valueIn (again, "kick_at3") - 60.0f) < 0.5f && std::abs (valueIn (again, "snare_rate2") - 3.0f) < 0.5f,
+                       "a set saved with MANUAL opens with MANUAL and its blocks (kick line 3 at %.0f%%, snare block 2 rate %.0f)",
+                       valueIn (again, "kick_at3"), valueIn (again, "snare_rate2"));
+
+                auto ws = unwrap (manualSet);
+                if (ws.plugin != nullptr)
+                {
+                    for (auto* e : ws.plugin->getChildIterator())
+                        if (e->hasTagName ("PARAM"))
+                            if (auto* d = elv8::findDef (e->getStringAttribute ("id").toStdString()); d != nullptr && d->version >= 3)
+                                e->setAttribute ("id", "gone_" + e->getStringAttribute ("id"));
+                    auto s1 = rewrap (ws);
+                    inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                    pump (20);
+                }
+                juce::MemoryBlock s2; inst->getStateInformation (s2);
+                CHECK (ws.plugin != nullptr && valueIn (s2, "roll_mode") == 0.0f && std::abs (valueIn (s2, "kick_at3") - 75.0f) < 0.5f && valueIn (s2, "kick_on") > 0.5f,
+                       "a set saved with ELV8 0.2 opens with its roll in AUTO, as it played (mode %.0f)", valueIn (s2, "roll_mode"));
                 applyState (*inst, {});
             }
 

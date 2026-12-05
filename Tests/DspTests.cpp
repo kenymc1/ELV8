@@ -414,6 +414,105 @@ int main()
                    "in FALL the roll starts busy and thins out");
         }
 
+        // MANUAL: each block plays at its own rate, on the song's grid, from where its line sits
+        {
+            struct Region { double from, to; int hits = 0; };
+            auto countHits = [&] (EngineParams p, int drum, std::vector<Region>& regions, int& offGrid, int& total)
+            {
+                Engine e;
+                Run run; run.block = 32;
+                int prev = 0;
+                offGrid = 0; total = 0;
+                render (e, silence, p, run, [&] (BlockCtx& c)
+                {
+                    goAt (0, 32) (c);
+                    const int h = drum == 0 ? e.kickHits.load() : e.snareHits.load();
+                    if (h != prev)
+                    {
+                        const int pos = c.pos - 32;   // the hit fell in the block before
+                        const int grid = (int) (spq / 8.0);
+                        const int m = ((pos % grid) + grid) % grid;
+                        if (m > 64 && m < grid - 64) ++offGrid;
+                        const double q = (double) pos / spq;
+                        for (auto& r : regions) if (q >= r.from - 0.01 && q < r.to - 0.01) r.hits += h - prev;
+                        total += h - prev;
+                        prev = h;
+                    }
+                });
+            };
+            {
+                auto p = quiet(); p.rollMode = 1; p.kick.on = true; p.kick.in = 0.0f;   // blocks 1/4, 1/8, 1/16, 1/32 from 0, 50, 75, 87.5%
+                std::vector<Region> regions { { 0, 8 }, { 8, 12 }, { 12, 14 }, { 14, 16 }, { 16, 40 } };
+                int off = 0, total = 0;
+                countHits (p, 0, regions, off, total);
+                CHECK (regions[0].hits == 8 && regions[1].hits == 8 && regions[2].hits == 8 && regions[3].hits == 16 && regions[4].hits == 0,
+                       "MANUAL kick plays 1/4, 1/8, 1/16 then 1/32 exactly where its blocks sit (%d, %d, %d, %d hits, %d after the drop)",
+                       regions[0].hits, regions[1].hits, regions[2].hits, regions[3].hits, regions[4].hits);
+                CHECK (off == 0, "MANUAL kick hits all land on the grid (%d off)", off);
+            }
+            {
+                // a rate that takes over between two grid lines waits for its next line, and nothing lands off the grid
+                auto p = quiet(); p.rollMode = 1; p.kick.on = true; p.kick.in = 0.0f;
+                p.kick.blockRate = { 0, 2, 2, 3 }; p.kick.blockAt = { 0.0f, 0.53f, 0.9f, 0.95f };   // 1/16 from beat 8.48
+                std::vector<Region> regions { { 8.0, 8.5 }, { 8.5, 9.0 } };
+                int off = 0, total = 0;
+                countHits (p, 0, regions, off, total);
+                CHECK (regions[0].hits == 1 && regions[1].hits == 2 && off == 0,
+                       "MANUAL: a rate that takes over off the grid waits for its next 1/16 (%d hits in 8-8.5, %d in 8.5-9, %d off)",
+                       regions[0].hits, regions[1].hits, off);
+            }
+            {
+                // a snare that comes in later starts on the grid at its own block's rate, and its blocks don't move with IN
+                auto p = quiet(); p.rollMode = 1; p.snare.on = true; p.snare.in = 0.25f;
+                std::vector<Region> regions { { 0, 4 }, { 4, 8 }, { 8, 16 } };
+                int off = 0, total = 0;
+                countHits (p, 1, regions, off, total);
+                CHECK (regions[0].hits == 0 && regions[1].hits == 4 && regions[2].hits == 32 && off == 0,
+                       "MANUAL snare from 1/4 of the build: nothing before it, then its blocks (%d, %d, %d hits)", regions[0].hits, regions[1].hits, regions[2].hits);
+            }
+            {
+                // the same blocks slow down again too: 1/32 then 1/4
+                auto p = quiet(); p.rollMode = 1; p.kick.on = true; p.kick.in = 0.0f;
+                p.kick.blockRate = { 3, 0, 0, 0 }; p.kick.blockAt = { 0.0f, 0.25f, 1.0f, 1.0f };
+                std::vector<Region> regions { { 0, 4 }, { 4, 16 } };
+                int off = 0, total = 0;
+                countHits (p, 0, regions, off, total);
+                CHECK (regions[0].hits == 32 && regions[1].hits == 12 && off == 0,
+                       "MANUAL: a block can be slower than the one before it (%d then %d hits)", regions[0].hits, regions[1].hits);
+            }
+            {
+                // AUTO ignores the blocks completely: same sound whatever they're set to
+                auto a = quiet(); a.kick.on = true; a.snare.on = true; a.kick.in = 0.0f;
+                auto b = a;
+                b.kick.blockRate = { 3, 3, 0, 1 }; b.kick.blockAt = { 0.0f, 0.1f, 0.2f, 0.3f };
+                b.snare.blockRate = { 2, 0, 3, 3 }; b.snare.blockAt = { 0.0f, 0.4f, 0.6f, 0.61f };
+                Engine e1, e2;
+                auto o1 = render (e1, silence, a, Run(), goAt (0, 512));
+                auto o2 = render (e2, silence, b, Run(), goAt (0, 512));
+                CHECK (maxDiff (o1, o2) == 0.0f && rms (o1, 0, dropAt) > 1.0e-3f, "AUTO plays exactly as before, whatever the MANUAL blocks are set to");
+            }
+            {
+                // MANUAL with LOOP plays the same blocks again on the next build, and stays finite in a FALL
+                auto p = quiet(); p.rollMode = 1; p.kick.on = true; p.kick.in = 0.0f; p.loop = true;
+                std::vector<Region> regions { { 0, 16 }, { 16, 32 } };
+                juce::AudioBuffer<float> longer (2, (int) (sr * 17.0)); longer.clear();
+                Engine e; Run run; run.block = 32; int prev = 0;
+                render (e, longer, p, run, [&] (BlockCtx& c)
+                {
+                    goAt (0, 32) (c);
+                    const int h = e.kickHits.load();
+                    const double q = (double) (c.pos - 32) / spq;
+                    for (auto& r : regions) if (q >= r.from - 0.01 && q < r.to - 0.01) r.hits += h - prev;
+                    prev = h;
+                });
+                CHECK (regions[0].hits == 40 && regions[1].hits == 40, "MANUAL with LOOP: every build plays the same roll (%d, %d hits)", regions[0].hits, regions[1].hits);
+                auto f = quiet(); f.rollMode = 1; f.mode = 1; f.kick.on = true; f.snare.on = true;
+                Engine e2;
+                auto out = render (e2, silence, f, Run(), goAt (0, 512));
+                CHECK (allFinite (out) && rms (out, 0, dropAt) > 1.0e-3f, "MANUAL in a FALL plays and stays finite");
+            }
+        }
+
         // drums mix under the track and stay finite at 44.1 and 96 kHz with everything on
         for (double rate : { 44100.0, 96000.0 })
         {

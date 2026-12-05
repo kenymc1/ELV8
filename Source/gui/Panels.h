@@ -164,7 +164,8 @@ private:
     juce::String message;   // what went wrong with the last file, shown for a moment
     int messageFor = -1, messageTicks = 0, dragOver = -1;
     Strip kick, snare;
-    ChoiceChips curve;
+    ChoiceChips curve, mode;   // mode: AUTO or MANUAL
+    bool shownManual = false;
     Knob pitch, filter;
     LockButton lock;
     int kickSeen = 0, snareSeen = 0;

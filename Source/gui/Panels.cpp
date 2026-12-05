@@ -452,7 +452,7 @@ DrumsPanel::Strip::Strip (Elv8AudioProcessor& p, const std::string& n)
 }
 
 DrumsPanel::DrumsPanel (Elv8AudioProcessor& p)
-    : proc (p), kick (p, "kick"), snare (p, "snare"), curve (p.apvts, "roll_curve"),
+    : proc (p), kick (p, "kick"), snare (p, "snare"), curve (p.apvts, "roll_curve"), mode (p.apvts, "roll_mode", { "AUTO", "MANUAL" }),
       pitch (p.apvts, "roll_pitch", "PITCH"), filter (p.apvts, "roll_filter", "FILTER"),
       lock ([&p] { return p.isLocked (5); }, [&p] (bool b) { p.setLocked (5, b); })
 {
@@ -468,7 +468,10 @@ DrumsPanel::DrumsPanel (Elv8AudioProcessor& p)
     curve.setFontSize (8.5f);
     curve.gap = 3;
     for (auto* k : { &pitch, &filter }) { k->titleSize = 7.0f; k->valueSize = 8.0f; k->titleH = 11; k->valueH = 12; }
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &curve, &pitch, &filter, &lock }) addAndMakeVisible (c);
+    mode.setFontSize (8.5f);
+    mode.gap = 3;
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &curve, &mode, &pitch, &filter, &lock }) addAndMakeVisible (c);
+    update();
 }
 
 void DrumsPanel::resized()
@@ -486,6 +489,7 @@ void DrumsPanel::resized()
         x += 394;
     }
     curve.setBounds (812, 50, 142, 18);
+    mode.setBounds (764, 9, 134, 18);
     pitch.setBounds (812, 72, 66, 42);
     filter.setBounds (884, 72, 66, 42);
     lock.setBounds (940, 12, 14, 16);
@@ -512,6 +516,17 @@ void DrumsPanel::update()
         }
     }
     if (messageTicks > 0 && --messageTicks == 0) { message.clear(); messageFor = -1; repaint(); }
+
+    // MANUAL: the rates live on the timeline, so RATE and STEPS/SMOOTH step aside
+    const bool manual = proc.getPlain ("roll_mode") > 0.5f;
+    if (manual != shownManual)
+    {
+        shownManual = manual;
+        for (auto* s : { &kick, &snare }) s->rate.setVisible (! manual);
+        curve.setEnabled (! manual);
+        curve.setAlpha (manual ? 0.35f : 1.0f);
+        repaint();
+    }
 }
 
 void DrumsPanel::openChooser (int which)
@@ -559,7 +574,9 @@ void DrumsPanel::paint (juce::Graphics& g)
     const auto r = getLocalBounds().toFloat();
     drawPanel (g, r);
     panelTitle (g, 14.0f, 14.0f, "DRUM ROLL", {}, 1);
-    text (g, 132.0f, 15.0f, "a kick and a snare that speed up into the drop, then stop dead on it", col::muted, 8.5f, W::regular);
+    text (g, 132.0f, 15.0f, shownManual ? "a kick and a snare at the rates you set on the timeline, then stop dead on the drop"
+                                        : "a kick and a snare that speed up into the drop, then stop dead on it", col::muted, 8.5f, W::regular);
+    smallLabel (g, 758.0f, 16.0f, "SPEED", 1);
     float x = 14.0f;
     for (int k = 0; k < 2; ++k)
     {
@@ -569,6 +586,12 @@ void DrumsPanel::paint (juce::Graphics& g)
         g.setColour (col::edge);
         g.drawRoundedRectangle (sr, 7.0f, 1.0f);
         smallLabel (g, x + 176.0f, 86.0f, "RATE", 1);
+        if (shownManual)
+        {
+            // MANUAL: each block's rate is set on the drum's bar in the event window
+            text (g, x + 184.0f, 81.0f, "ON THE TIMELINE", col::acc, 7.0f, W::extraBold, -1, 0.6f);
+            text (g, x + 184.0f, 91.0f, "click a block", col::muted, 7.0f, W::regular);
+        }
         // your own sample: its name, or how to get one in
         {
             const auto& s = k == 0 ? kick : snare;

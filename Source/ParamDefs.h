@@ -64,6 +64,27 @@ inline double lfoQuarters (int i) { static const double q[] = { 1.0, 0.5, 0.25, 
 /** Drum roll speeds: hits per quarter note at the start and by the drop. */
 inline double rollFrom (int i) { static const double r[] = { 1.0, 1.0, 2.0, 0.5 }; return r[std::clamp (i, 0, 3)]; }
 inline double rollTo (int i)   { static const double r[] = { 4.0, 8.0, 8.0, 4.0 }; return r[std::clamp (i, 0, 3)]; }
+/** MANUAL drum roll: each drum's lane is split into kNumRollBlocks blocks, each with its own rate.
+    Block 1 starts at the drum's IN; blocks 2-4 start where you drag them, in % of the build. */
+constexpr int kNumRollBlocks = 4;
+inline const std::vector<std::string>& manualRateNames()
+{
+    static const std::vector<std::string> t { "1/4", "1/8", "1/16", "1/32" };
+    return t;
+}
+/** Hits per quarter note for a MANUAL block's rate. */
+inline double manualRateHits (int i) { static const double r[] = { 1.0, 2.0, 4.0, 8.0 }; return r[std::clamp (i, 0, 3)]; }
+/** A drum's MANUAL block rate (block 0-3) and where block 1-3 starts. drum 0 kick, 1 snare. */
+inline std::string rollBlockRate (int drum, int block) { return std::string (drum == 0 ? "kick" : "snare") + "_rate" + std::to_string (block + 1); }
+inline std::string rollBlockAt (int drum, int block)   { return std::string (drum == 0 ? "kick" : "snare") + "_at" + std::to_string (block + 1); }
+/** Which block plays at x (0..1 of the build): the last one that has started. at[0] is ignored (block 1 is always on). */
+inline int manualBlockAt (const float* at, float x) noexcept
+{
+    int b = 0;
+    for (int i = 1; i < kNumRollBlocks; ++i) if (x + 1.0e-6f >= at[i]) b = i;
+    return b;
+}
+
 /** Tail after the drop, in bars. */
 inline double tailBars (int i) { static const double b[] = { 0.0, 0.25, 0.5, 1.0, 2.0 }; return b[std::clamp (i, 0, 4)]; }
 
@@ -76,7 +97,7 @@ struct ParamDef
     std::string unit;
     std::vector<std::string> choices;
     std::string tip;
-    int version = 1;     // the version a parameter arrived in (2 = ELV8 0.2), so hosts keep automation in order
+    int version = 1;     // the version a parameter arrived in (2 = ELV8 0.2, 3 = ELV8 0.3), so hosts keep automation in order
 };
 
 inline const std::vector<ParamDef>& paramDefs()
@@ -212,6 +233,29 @@ inline const std::vector<ParamDef>& paramDefs()
         C ("riser_key", "Riser Key", keyNames(), 0,
            "KEY: the note the tonal risers start on, to match your song. They rise in whole octaves, so they land in key too. FREE: each riser at its own pitch.");
         for (size_t k = first2; k < d.size(); ++k) d[k].version = 2;
+
+        // ---- added in 0.3: the MANUAL drum roll, where you set each rate yourself on the timeline
+        const size_t first3 = d.size();
+        C ("roll_mode", "Roll Mode", { "Auto", "Manual" }, 0,
+           "SPEED: AUTO speeds the roll up on its own, set by RATE. MANUAL lets you set each rate yourself: the KICK and SNARE bars in the "
+           "event window split into blocks of 1/4, 1/8, 1/16 and 1/32. Click a block to change its rate, drag the line between two blocks to set where the next rate starts.");
+        {
+            const float defAt[] = { 0.0f, 50.0f, 75.0f, 87.5f };
+            for (int k = 0; k < 2; ++k)
+            {
+                const std::string drum = k == 0 ? "Kick" : "Snare", up = k == 0 ? "KICK" : "SNARE";
+                for (int b = 0; b < kNumRollBlocks; ++b)
+                {
+                    const auto n = std::to_string (b + 1);
+                    C (rollBlockRate (k, b), drum + " Block " + n + " Rate", manualRateNames(), b,
+                       up + " BLOCK " + n + ": the rate this block of the MANUAL roll plays at. Click the block in the event window to change it.");
+                    if (b > 0)
+                        F (rollBlockAt (k, b), drum + " Block " + n + " Start", 0, 100, defAt[b], "%",
+                           up + " BLOCK " + n + " START: where in the build this block's rate takes over. Drag the line before it in the event window.");
+                }
+            }
+        }
+        for (size_t k = first3; k < d.size(); ++k) d[k].version = 3;
         return d;
     }();
     return defs;
@@ -264,7 +308,9 @@ inline const std::vector<std::string>& lockGroupParams (int g)
         { "filter", "wash", "pitch", "filter_type", "wash_type" },
         { "lfo_depth", "lfo_rate", "lfo_shape", "lfo_grows" },
         { "kick_on", "kick_sound", "kick_level", "kick_tone", "kick_in", "kick_out", "kick_rate", "snare_on", "snare_sound", "snare_level",
-          "snare_tone", "snare_in", "snare_out", "snare_rate", "roll_curve", "roll_pitch", "roll_filter" },
+          "snare_tone", "snare_in", "snare_out", "snare_rate", "roll_curve", "roll_pitch", "roll_filter", "roll_mode",
+          "kick_rate1", "kick_rate2", "kick_rate3", "kick_rate4", "kick_at2", "kick_at3", "kick_at4",
+          "snare_rate1", "snare_rate2", "snare_rate3", "snare_rate4", "snare_at2", "snare_at3", "snare_at4" },
     };
     return v[std::clamp (g, 0, kNumLockGroups - 1)];
 }

@@ -455,8 +455,10 @@ struct DrumVoice
     /** beat: quarter notes since this drum came in. u: 0..1 through its roll (sets speed and level).
         allowHits false lets the last hit ring out without new ones. sound 4 plays smp, your own sample
         (the first built-in sound if none is loaded). */
+    /** manualRate > 0 is the MANUAL roll: that many hits per quarter note, on the song's grid (beat then counts
+        from the start of the build), so every hit lands on a 1/4, 1/8, 1/16 or 1/32 line whatever the rate before it. */
     void process (bool kick, int sound, float tone, double beat, float u, int rateIndex, bool smooth, float pitchSt,
-                  bool allowHits, const Clock& c, float& l, float& r, const DrumSample* smp = nullptr) noexcept
+                  bool allowHits, const Clock& c, float& l, float& r, const DrumSample* smp = nullptr, double manualRate = 0.0) noexcept
     {
         const bool useSample = sound >= 4 && smp != nullptr && smp->length() > 0;
         if (sound >= 4 && ! useSample) sound = 0;
@@ -464,10 +466,24 @@ struct DrumVoice
         lastBeat = beat;
         if (allowHits)
         {
-            if (! started) { started = true; nextBeat = 0.0; }
-            if (beat + 1.0e-9 >= nextBeat)
+            bool hit = false;
+            if (manualRate > 0.0)
             {
-                const double rate = rateAt (rateIndex, smooth, u);
+                // a hit on every grid line of the current rate, but only right as the line goes by: a rate that
+                // takes over between two lines waits for its next one instead of hitting off the grid
+                if (! started) { started = true; nextBeat = -1.0e9; }
+                const double g = std::floor (beat * manualRate + 1.0e-7) / manualRate;
+                const double oneSample = c.spq > 0.0 ? 1.5 / c.spq : 1.0e-3;
+                if (g > nextBeat + 1.0e-7 && beat - g <= oneSample) { hit = true; nextBeat = g; }   // nextBeat holds the last hit here
+            }
+            else
+            {
+                if (! started) { started = true; nextBeat = 0.0; }
+                hit = beat + 1.0e-9 >= nextBeat;
+            }
+            if (hit)
+            {
+                const double rate = manualRate > 0.0 ? manualRate : rateAt (rateIndex, smooth, u);
                 t = 0.0; ph = 0.0; ++hits;
                 if (useSample)
                 {
@@ -491,7 +507,8 @@ struct DrumVoice
                         default: lp.setCutoff (sr, std::min (18000.0, 8000.0 * bright)); break;
                     }
                 }
-                nextBeat = smooth ? nextBeat + 1.0 / rate : (std::floor (beat * rate + 1.0e-6) + 1.0) / rate;
+                if (manualRate <= 0.0)
+                    nextBeat = smooth ? nextBeat + 1.0 / rate : (std::floor (beat * rate + 1.0e-6) + 1.0) / rate;
             }
         }
         if (useSample) { playSample (*smp, tone, l, r); return; }

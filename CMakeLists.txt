@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(ELV8 VERSION 0.2.1 LANGUAGES C CXX)
+project(ELV8 VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -119,6 +119,13 @@ if(ELV8_BUILD_TESTS)
             target_include_directories(Elv8AboutTest PRIVATE Source $<TARGET_PROPERTY:ELV8,INCLUDE_DIRECTORIES>)
             target_compile_definitions(Elv8AboutTest PRIVATE $<TARGET_PROPERTY:ELV8,COMPILE_DEFINITIONS> ABOUT_PROCESSOR=Elv8AudioProcessor)
             target_link_libraries(Elv8AboutTest PRIVATE ELV8 Elv8Fonts juce::juce_recommended_config_flags)
+
+            # Drags and clicks the MANUAL drum roll's blocks in the event window.
+            juce_add_console_app(Elv8TimelineTest PRODUCT_NAME "Elv8TimelineTest")
+            target_sources(Elv8TimelineTest PRIVATE Tests/TimelineTest.cpp)
+            target_include_directories(Elv8TimelineTest PRIVATE Source $<TARGET_PROPERTY:ELV8,INCLUDE_DIRECTORIES>)
+            target_compile_definitions(Elv8TimelineTest PRIVATE $<TARGET_PROPERTY:ELV8,COMPILE_DEFINITIONS>)
+            target_link_libraries(Elv8TimelineTest PRIVATE ELV8 Elv8Fonts juce::juce_recommended_config_flags)
         endif()
 
         # Opens ELV8 in a window playing a sound through it, to look at the screen without a DAW.

@@ -63,6 +63,13 @@ void Display::update()
     snareFlash = sh != snareSeen ? 1.0f : snareFlash * 0.7f;
     kickSeen = kh; snareSeen = sh;
 
+    if (pendingDrum >= 0 && juce::Time::getMillisecondCounter() - pendingAt > (juce::uint32) juce::MouseEvent::getDoubleClickTimeout())
+    {
+        // a single click on a MANUAL block: the next rate up, round from 1/32 back to 1/4
+        setBlockRate (pendingDrum, pendingBlock, (blockRate (pendingDrum, pendingBlock) + 1) % (int) manualRateNames().size());
+        pendingDrum = pendingBlock = -1;
+    }
+
     const bool live = st == (int) Engine::Build::building || st == (int) Engine::Build::armed;
     go.setToggleState (live, juce::dontSendNotification);
     go.setButtonText (st == (int) Engine::Build::armed ? "ARMED" : "GO");
@@ -231,20 +238,126 @@ std::vector<Display::Lane> Display::buildLanes()
         Lane l; l.element = 6 + k; l.name = k == 0 ? "KICK" : "SNARE"; l.drum = k;
         l.from = proc.getPlain (n + "_in") * 0.01f; l.to = proc.getPlain (n + "_out") * 0.01f;
         l.act = k == 0 ? kickFlash : snareFlash;
+        l.manual = manualRoll();
         out.push_back (l);
     }
     for (auto& l : out) if (! l.afterDrop) l.to = std::max (l.to, l.from + 0.005f);
 
+    // MANUAL drum lanes are a little taller, so their blocks are easy to click and their lines easy to grab
     const float span = lanesArea.getWidth() * 0.95f;
     const float gap = 2.0f;
-    const float h = out.empty() ? 0.0f : std::min (12.0f, (lanesArea.getHeight() - gap * (float) (out.size() - 1)) / (float) out.size());
+    float weights = 0.0f;
+    for (const auto& l : out) weights += l.manual ? 1.5f : 1.0f;
+    const float unit = out.empty() ? 0.0f : (lanesArea.getHeight() - gap * (float) (out.size() - 1)) / weights;
     float y = lanesArea.getY();
     for (auto& l : out)
     {
+        const float h = l.manual ? std::min (18.0f, unit * 1.5f) : std::min (12.0f, unit);
         l.rect = { lanesArea.getX() + span * l.from, y, std::max (6.0f, span * (l.to - l.from)), h };
         y += h + gap;
     }
     return out;
+}
+
+bool Display::manualRoll() const { return proc.getPlain ("roll_mode") > 0.5f; }
+
+std::array<float, kNumRollBlocks> Display::blockStarts (int drum) const
+{
+    std::array<float, kNumRollBlocks> a {};
+    for (int b = 1; b < kNumRollBlocks; ++b) a[(size_t) b] = proc.getPlain (rollBlockAt (drum, b)) * 0.01f;
+    return a;
+}
+
+int Display::blockRate (int drum, int block) const { return (int) std::lround (proc.getPlain (rollBlockRate (drum, block))); }
+
+int Display::blockAtFraction (int drum, float f) const
+{
+    const auto a = blockStarts (drum);
+    return manualBlockAt (a.data(), f);
+}
+
+void Display::setPlain (const std::string& id, float plain)
+{
+    if (auto* prm = proc.apvts.getParameter (id))
+    {
+        const float v = prm->convertTo0to1 (plain);
+        if (std::abs (prm->getValue() - v) > 1.0e-6f) prm->setValueNotifyingHost (v);
+    }
+}
+
+void Display::gesture (const std::string& id, bool begin)
+{
+    if (auto* prm = proc.apvts.getParameter (id)) { if (begin) prm->beginChangeGesture(); else prm->endChangeGesture(); }
+}
+
+void Display::blockGestures (int drum, bool begin)
+{
+    for (int b = 1; b < kNumRollBlocks; ++b) gesture (rollBlockAt (drum, b), begin);
+}
+
+void Display::setBlockRate (int drum, int block, int rate)
+{
+    const auto id = rollBlockRate (drum, block);
+    gesture (id, true);
+    setPlain (id, (float) rate);
+    gesture (id, false);
+    repaint();
+}
+
+void Display::spreadBlocks (int drum)
+{
+    // the four blocks share the drum's bar evenly, each start on the nearest beat
+    const float in = proc.getPlain (drum == 0 ? "kick_in" : "snare_in") * 0.01f;
+    const float out = std::max (in, proc.getPlain (drum == 0 ? "kick_out" : "snare_out") * 0.01f);
+    const float step = snapStep();
+    blockGestures (drum, true);
+    for (int b = 1; b < kNumRollBlocks; ++b)
+    {
+        const float f = in + (out - in) * (float) b / (float) kNumRollBlocks;
+        setPlain (rollBlockAt (drum, b), juce::jlimit (0.0f, 100.0f, std::round (f / step) * step * 100.0f));
+    }
+    blockGestures (drum, false);
+    repaint();
+}
+
+void Display::showBlockMenu (const Lane& l, float f)
+{
+    const int drum = l.drum, block = blockAtFraction (drum, f);
+    juce::PopupMenu m;
+    m.addSectionHeader ((drum == 0 ? "KICK" : "SNARE") + juce::String (" BLOCK ") + juce::String (block + 1));
+    const auto& names = manualRateNames();
+    for (int i = 0; i < (int) names.size(); ++i) m.addItem (1 + i, names[(size_t) i], true, blockRate (drum, block) == i);
+    m.addSeparator();
+    m.addItem (100, "Spread the blocks evenly over the bar");
+    m.addItem (101, "Switch the roll back to AUTO");
+    juce::Component::SafePointer<Display> safe (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMousePosition(),
+                     [safe, drum, block] (int r)
+                     {
+                         if (safe == nullptr || r == 0) return;
+                         if (r == 100) safe->spreadBlocks (drum);
+                         else if (r == 101) { safe->gesture ("roll_mode", true); safe->setPlain ("roll_mode", 0.0f); safe->gesture ("roll_mode", false); }
+                         else safe->setBlockRate (drum, block, r - 1);
+                     });
+}
+
+int Display::laneBoundaryAt (const Lane& l, juce::Point<float> p, std::vector<int>& all) const
+{
+    // the line before block b, where it sits inside the bar; lines at the bar's very ends leave those to the bar
+    all.clear();
+    if (! l.manual || l.drum < 0) return -1;
+    const auto a = blockStarts (l.drum);
+    const float span = lanesArea.getWidth() * 0.95f;
+    float best = 1.0e9f;
+    for (int b = 1; b < kNumRollBlocks; ++b)
+    {
+        if (a[(size_t) b] < l.from - 1.0e-4f || a[(size_t) b] > l.to + 1.0e-4f) continue;
+        const float bx = lanesArea.getX() + span * a[(size_t) b];
+        if (bx < l.rect.getX() + 6.0f || bx > l.rect.getRight() - 6.0f) continue;
+        const float d = std::abs (p.x - bx);
+        if (d <= 4.0f) { all.push_back (b); best = std::min (best, d); }
+    }
+    return all.empty() ? -1 : all.front();
 }
 
 float Display::fractionAt (float x) const
@@ -265,6 +378,7 @@ float Display::snapStep() const
 const Display::Lane* Display::laneAt (juce::Point<float> p, Grab& grab)
 {
     grab = Grab::none;
+    grabBoundaries.clear();
     for (const auto& l : lanes)
     {
         const auto hit = l.rect.expanded (3.0f, 1.0f);
@@ -272,6 +386,7 @@ const Display::Lane* Display::laneAt (juce::Point<float> p, Grab& grab)
         if (l.afterDrop) grab = Grab::move;   // after the drop a sweep only moves back into the build
         else if (p.x <= l.rect.getX() + 5.0f) grab = Grab::start;
         else if (p.x >= l.rect.getRight() - 5.0f) grab = Grab::end;
+        else if (laneBoundaryAt (l, p, grabBoundaries) > 0) grab = Grab::boundary;
         else grab = Grab::move;
         return &l;
     }
@@ -298,8 +413,9 @@ void Display::mouseMove (const juce::MouseEvent& e)
     Grab g;
     const auto* l = laneAt (e.position, g);
     const int el = l != nullptr ? l->element : -1;
-    if (el != hoverElement || g != hoverGrab) { hoverElement = el; hoverGrab = g; repaint(); }
-    setMouseCursor (g == Grab::start || g == Grab::end ? juce::MouseCursor::LeftRightResizeCursor
+    const int hb = g == Grab::boundary && ! grabBoundaries.empty() ? grabBoundaries.front() : -1;
+    if (el != hoverElement || g != hoverGrab || hb != hoverBoundary) { hoverElement = el; hoverGrab = g; hoverBoundary = hb; repaint(); }
+    setMouseCursor (g == Grab::start || g == Grab::end || g == Grab::boundary ? juce::MouseCursor::LeftRightResizeCursor
                   : g == Grab::move ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
@@ -312,9 +428,28 @@ void Display::mouseDown (const juce::MouseEvent& e)
 {
     Grab g;
     const auto* l = laneAt (e.position, g);
-    if (l == nullptr || e.mods.isPopupMenu()) return;
+    if (l == nullptr) return;
+    if (e.mods.isPopupMenu())
+    {
+        if (l->manual && l->drum >= 0) showBlockMenu (*l, fractionAt (e.position.x));
+        return;
+    }
     dragElement = l->element;
     dragGrab = g;
+    dragBoundary = -1;
+    dragBoundaries.clear();
+    if (l->manual && l->drum >= 0)
+    {
+        dragAt = blockStarts (l->drum);
+        blockGestures (l->drum, true);
+        if (g == Grab::boundary)
+        {
+            dragBoundaries = grabBoundaries;
+            dragBoundary = dragBoundaries.size() == 1 ? dragBoundaries.front() : -1;   // lines on top of each other: the drag's direction picks
+            dragDownFrac = fractionAt (e.position.x);
+            return;
+        }
+    }
     dragIn = proc.getPlain (elementIn (dragElement)) * 0.01f;
     dragOut = proc.getPlain (elementOut (dragElement)) * 0.01f;
     dragWasDrop = l->afterDrop;
@@ -333,6 +468,25 @@ void Display::mouseDrag (const juce::MouseEvent& e)
     auto snap = [step] (float v) { return std::round (v / step) * step; };
     const float minLen = fine ? 0.01f : step;
     const float f = fractionAt (e.position.x);
+    const int drum = dragElement >= 6 ? dragElement - 6 : -1;
+    const bool manualDrum = drum >= 0 && manualRoll();
+    if (dragGrab == Grab::boundary && manualDrum)
+    {
+        // the line between two MANUAL blocks: where the next rate takes over, between its neighbours and inside the bar
+        if (dragBoundary < 0)
+        {
+            if (std::abs (f - dragDownFrac) < 1.0e-4f || dragBoundaries.empty()) return;
+            dragBoundary = f < dragDownFrac ? dragBoundaries.front() : dragBoundaries.back();
+        }
+        const float in = proc.getPlain (elementIn (dragElement)) * 0.01f, out = proc.getPlain (elementOut (dragElement)) * 0.01f;
+        const int b = dragBoundary;
+        const float lo = std::max (in, b > 1 ? dragAt[(size_t) b - 1] : 0.0f);
+        const float hi = std::min (out, b + 1 < kNumRollBlocks ? dragAt[(size_t) b + 1] : 1.0f);
+        const float v = juce::jlimit (std::min (lo, hi), std::max (lo, hi), snap (f));
+        setPlain (rollBlockAt (drum, b), v * 100.0f);
+        repaint();
+        return;
+    }
     const bool isSweep = dragElement >= 3 && dragElement < 6;
     const bool fall = proc.getPlain ("mode") > 0.5f;
     float in = dragIn, out = dragOut;
@@ -358,24 +512,51 @@ void Display::mouseDrag (const juce::MouseEvent& e)
         }
     }
     setElement (dragElement, in, out, drop);
+    if (manualDrum && dragGrab == Grab::move)
+    {
+        // moving a MANUAL drum's bar takes its blocks along with it
+        const float delta = in - dragIn;
+        for (int b = 1; b < kNumRollBlocks; ++b) setPlain (rollBlockAt (drum, b), juce::jlimit (0.0f, 100.0f, (dragAt[(size_t) b] + delta) * 100.0f));
+    }
     repaint();
 }
 
-void Display::mouseUp (const juce::MouseEvent&)
+void Display::mouseUp (const juce::MouseEvent& e)
 {
     if (dragElement < 0) return;
+    const int drum = dragElement >= 6 ? dragElement - 6 : -1;
+    if (drum >= 0 && manualRoll())
+    {
+        blockGestures (drum, false);
+        // a click on a block, not a drag: its rate goes up one, once it's clear this isn't a double-click
+        if (dragGrab == Grab::move && ! e.mouseWasDraggedSinceMouseDown() && e.getNumberOfClicks() == 1)
+        {
+            pendingDrum = drum;
+            pendingBlock = blockAtFraction (drum, fractionAt (e.position.x));
+            pendingAt = juce::Time::getMillisecondCounter();
+        }
+        if (dragGrab == Grab::boundary)
+        {
+            dragElement = -1; dragGrab = Grab::none; dragBoundary = -1; dragBoundaries.clear();
+            repaint();
+            return;
+        }
+    }
     for (const auto& id : { elementIn (dragElement), elementOut (dragElement) })
         if (auto* prm = proc.apvts.getParameter (id)) prm->endChangeGesture();
     if (dragElement >= 3 && dragElement < 6)
         if (auto* prm = proc.apvts.getParameter (sweepDrop (dragElement - 3))) prm->endChangeGesture();
     dragElement = -1;
     dragGrab = Grab::none;
+    dragBoundary = -1;
+    dragBoundaries.clear();
     repaint();
 }
 
 void Display::mouseDoubleClick (const juce::MouseEvent& e)
 {
     // a double-click stretches a bar over the whole build
+    pendingDrum = pendingBlock = -1;
     Grab g;
     const auto* l = laneAt (e.position, g);
     if (l == nullptr) return;
@@ -411,6 +592,10 @@ juce::String Display::getTooltip()
         static const char* names[] = { "RISER 1", "RISER 2", "RISER 3", "SWEEP 1", "SWEEP 2", "SWEEP 3", "KICK", "SNARE" };
         juce::String t = juce::String (names[juce::jlimit (0, 7, l->element)]) + ", " + rangeText (*l).toLowerCase() + ". ";
         if (l->afterDrop) return t + "Drag it back left into the build to play it on the way up.";
+        if (l->manual)
+            return t + "MANUAL roll: each block plays at its own rate. Click a block to change its rate (1/4, 1/8, 1/16, 1/32), "
+                       "drag the line between two blocks to set where the next rate takes over, right-click for more. "
+                       "Drag the bar to move it with its blocks, drag either end to change where the roll comes in and stops.";
         t += "Drag to move it, drag either end to change where it comes in and where it stops, hold Shift for fine moves, double-click to fill the build.";
         if (l->element >= 3 && l->element < 6) t += " Drag it past the drop to play it after the drop.";
         return t;
@@ -453,7 +638,51 @@ void Display::paintLanes (juce::Graphics& g, juce::Rectangle<float> r)
                     g.fillRoundedRectangle (hx - 0.5f, lr.getY() + 2.0f, 2.0f, h - 4.0f, 1.0f);
                 }
         }
-        if (l.drum >= 0 && ! l.muted)
+        if (l.manual)
+        {
+            // MANUAL: the bar split into its rate blocks, faster ones brighter, a tick on every hit, a line where each rate takes over
+            const auto a = blockStarts (l.drum);
+            const float spanW = r.getWidth() * 0.95f;
+            const double totalQ = (double) bars * 4.0;
+            g.saveState();
+            juce::Path clip; clip.addRoundedRectangle (lr, h * 0.5f);
+            g.reduceClipRegion (clip);
+            for (int b = 0; b < kNumRollBlocks; ++b)
+            {
+                const float b0 = std::max (l.from, b == 0 ? 0.0f : a[(size_t) b]);
+                const float b1 = std::min (l.to, b + 1 < kNumRollBlocks ? std::max (a[(size_t) b + 1], b == 0 ? 0.0f : a[(size_t) b]) : 1.0f);
+                if (b1 <= b0 + 1.0e-5f) continue;
+                const int rate = blockRate (l.drum, b);
+                const juce::Rectangle<float> br (r.getX() + spanW * b0, lr.getY(), spanW * (b1 - b0), h);
+                const float t = (float) rate / 3.0f;
+                g.setColour (col::lo.darker (0.3f).interpolatedWith (col::hi.brighter (0.1f), t).withAlpha (alpha));
+                g.fillRect (br);
+                // the hits: on the song's grid, from the build's first bar
+                const double hq = 1.0 / manualRateHits (rate);
+                g.setColour (col::onInk.withAlpha (0.55f));
+                for (double q = std::ceil (b0 * totalQ / hq - 1.0e-6) * hq; q < b1 * totalQ - 1.0e-6; q += hq)
+                {
+                    const float x = r.getX() + spanW * (float) (q / totalQ);
+                    g.fillRect (x - 0.5f, lr.getY() + h - 4.0f, 1.0f, 3.0f);
+                }
+                if (b > 0 && b0 > l.from + 1.0e-4f)
+                {
+                    const bool hot = (dragElement == l.element && dragBoundary == b) || (dragElement < 0 && hoverElement == l.element && hoverBoundary == b);
+                    g.setColour (hot ? juce::Colours::white : col::bg.withAlpha (0.9f));
+                    g.fillRect (br.getX() - (hot ? 1.0f : 0.75f), lr.getY(), hot ? 2.0f : 1.5f, h);
+                }
+                const auto name = juce::String (manualRateNames()[(size_t) rate]);
+                const auto f = LnF::inter (W::extraBold, 7.0f, 0.4f);
+                const float nw = juce::GlyphArrangement::getStringWidth (f, name);
+                // the first block shown leaves room for the lane's name
+                const float nameW = juce::GlyphArrangement::getStringWidth (LnF::inter (W::extraBold, 7.0f, 0.6f), l.muted ? l.name + "  OFF" : l.name);
+                const float labelX = std::max (br.getX() + 4.0f, lr.getX() + nameW + 14.0f);
+                if (br.getRight() - labelX > nw + 3.0f)
+                    text (g, labelX, lr.getY() + h * 0.5f - 6.0f, name, l.muted ? col::ink.withAlpha (0.6f) : col::onInk, 7.0f, W::extraBold, -1, 0.4f);
+            }
+            g.restoreState();
+        }
+        else if (l.drum >= 0 && ! l.muted)
         {
             // where the hits fall: they get closer together towards the bar's end
             const std::string n = l.drum == 0 ? "kick" : "snare";
@@ -471,11 +700,19 @@ void Display::paintLanes (juce::Graphics& g, juce::Rectangle<float> r)
             }
         }
         const auto label = l.muted ? l.name + "  OFF" : l.name;
-        text (g, lr.getX() + 6.0f, lr.getY() + h * 0.5f - 4.5f, label, l.muted ? col::ink.withAlpha (0.6f) : col::onInk, 7.0f, W::extraBold, -1, 0.6f);
+        text (g, lr.getX() + 6.0f, lr.getY() + h * 0.5f - (l.manual ? 6.0f : 4.5f), label, l.muted ? col::ink.withAlpha (0.6f) : col::onInk, 7.0f, W::extraBold, -1, 0.6f);
         if (active)
         {
-            // where it plays, in bars, while you hover or drag it
-            const auto t = rangeText (l);
+            // where it plays, in bars, while you hover or drag it; on a MANUAL line, the rate and where it takes over
+            auto t = rangeText (l);
+            const int line = dragElement == l.element ? dragBoundary : (dragElement < 0 && hoverGrab == Grab::boundary ? hoverBoundary : -1);
+            if (l.manual && line > 0)
+            {
+                const float at = blockStarts (l.drum)[(size_t) line];
+                const float bb = 1.0f + at * (float) bars;
+                t = juce::String (manualRateNames()[(size_t) blockRate (l.drum, line)]) + " FROM BAR "
+                  + (std::abs (bb - std::round (bb)) < 0.01f ? juce::String (juce::roundToInt (bb)) : juce::String (bb, 2).trimCharactersAtEnd ("0"));
+            }
             const auto f = LnF::inter (W::bold, 7.0f, 0.8f);
             const float tw = juce::GlyphArrangement::getStringWidth (f, t) + 12.0f;
             const float tx = juce::jlimit (r.getX(), r.getRight() - tw, lr.getRight() + 6.0f > r.getX() + r.getWidth() * 0.95f - tw

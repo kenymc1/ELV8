@@ -136,10 +136,16 @@ EngineParams Elv8AudioProcessor::readParams() const
         EngineParams::Drum d;
         d.on = b (n + "_on"); d.sound = i (n + "_sound"); d.level = v (n + "_level") * 0.01f; d.tone = v (n + "_tone") * 0.01f;
         d.in = v (n + "_in") * 0.01f; d.out = v (n + "_out") * 0.01f; d.rate = i (n + "_rate");
+        const int k = n == "kick" ? 0 : 1;
+        for (int bl = 0; bl < kNumRollBlocks; ++bl)
+        {
+            d.blockRate[(size_t) bl] = i (rollBlockRate (k, bl));
+            d.blockAt[(size_t) bl] = bl == 0 ? 0.0f : v (rollBlockAt (k, bl)) * 0.01f;
+        }
         return d;
     };
     e.kick = drum ("kick"); e.snare = drum ("snare");
-    e.rollCurve = i ("roll_curve"); e.rollPitchSt = v ("roll_pitch"); e.rollFilter = v ("roll_filter") * 0.01f;
+    e.rollCurve = i ("roll_curve"); e.rollMode = i ("roll_mode"); e.rollPitchSt = v ("roll_pitch"); e.rollFilter = v ("roll_filter") * 0.01f;
     e.filterType = i ("filter_type"); e.washType = i ("wash_type"); e.tails = b ("tails");
     e.lfoRate = i ("lfo_rate"); e.lfoShape = i ("lfo_shape"); e.lfoGrows = b ("lfo_grows");
     e.inGainDb = v ("in_gain"); e.outGainDb = v ("out_gain");
@@ -689,6 +695,22 @@ void Elv8AudioProcessor::randomise()
         v.push_back ({ "snare_in", 25.0f * pick (3) }); v.push_back ({ "snare_out", 100.0f }); v.push_back ({ "snare_rate", pick (4) });
         v.push_back ({ "roll_curve", pick (2) }); v.push_back ({ "roll_pitch", r.nextFloat() < 0.5f ? (float) r.nextInt (13) : 0.0f });
         v.push_back ({ "roll_filter", uni (0, 70) });
+        // AUTO or MANUAL stays as you set it; MANUAL's blocks get a fresh pattern that still speeds up into the drop
+        for (int k = 0; k < 2; ++k)
+        {
+            int rate = r.nextInt (2);
+            float at = 0.0f;
+            for (int bl = 0; bl < kNumRollBlocks; ++bl)
+            {
+                if (bl > 0)
+                {
+                    rate = std::min (3, rate + (r.nextFloat() < 0.75f ? 1 : 0));
+                    at = std::min (100.0f, at + 12.5f * (float) (1 + r.nextInt (bl == 1 ? 4 : 2)));
+                    v.push_back ({ rollBlockAt (k, bl), at });
+                }
+                v.push_back ({ rollBlockRate (k, bl), (float) rate });
+            }
+        }
     }
 
     applyingBulk = true;
@@ -753,7 +775,10 @@ void Elv8AudioProcessor::selectSnapshot (int i)
     Values v = now;
     const auto& defs = paramDefs();
     for (size_t k = 0; k < defs.size(); ++k)
+    {
         if (t.hasProperty (juce::Identifier (defs[k].id))) v[k] = (float) t.getProperty (juce::Identifier (defs[k].id));
+        else if (defs[k].version >= 3) v[k] = defs[k].def;   // a snapshot from before 0.3 plays its roll as it did: AUTO
+    }
     applyValues (v, true);
     apvts.state.setProperty ("presetName", t.getProperty ("presetName", nowName), nullptr);
     pushUndo (now, nowName);

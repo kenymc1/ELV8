@@ -298,10 +298,14 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
             float u = 0.0f, eg = 1.0f;
             double beat = 0.0;
             bool active = false;
+            const bool manual = p.rollMode == 1;
+            double manualRate = 0.0;
             if (d.on && span (d.in, d.out, u, eg))
             {
                 if (fall) u = 1.0f - u;      // a fall's roll slows down as it goes
-                beat = ppq - (startPpq + d.in * buildQ);
+                // AUTO counts from where the drum comes in; MANUAL from the build's first bar, so its blocks sit on the song's grid
+                beat = manual ? ppq - startPpq : ppq - (startPpq + d.in * buildQ);
+                if (manual) manualRate = d.manualRate (x);
                 active = true;
             }
             auto& g = drumGain[(size_t) k];
@@ -311,7 +315,7 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
             float a = 0.0f, b = 0.0f;
             const int before = drums[(size_t) k].hits;
             drums[(size_t) k].process (k == 0, d.sound, d.tone, beat, u, d.rate, p.rollCurve == 1, p.rollPitchSt * u, active, clk, a, b,
-                                       samples[(size_t) k]);
+                                       samples[(size_t) k], manual && active ? manualRate : 0.0);
             if (drums[(size_t) k].hits != before) ++(k == 0 ? kickHits : snareHits);
             dl += gain * d.level * a; dr += gain * d.level * b;
             anyDrum = true;

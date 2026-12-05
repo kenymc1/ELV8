@@ -35,11 +35,20 @@ struct EngineParams
     float impactLevel = 0.8f;
     int tail = 2;
 
-    struct Drum { bool on = false; int sound = 0; float level = 0.75f, tone = 0.5f; float in = 0.0f, out = 1.0f; int rate = 0; };
+    struct Drum
+    {
+        bool on = false; int sound = 0; float level = 0.75f, tone = 0.5f; float in = 0.0f, out = 1.0f; int rate = 0;
+        // MANUAL roll: each block's rate (0 1/4 .. 3 1/32) and where it starts, 0..1 of the build (block[0] start is unused)
+        std::array<int, kNumRollBlocks> blockRate { 0, 1, 2, 3 };
+        std::array<float, kNumRollBlocks> blockAt { 0.0f, 0.5f, 0.75f, 0.875f };
+        /** Hits per quarter note at x (0..1 of the build) in MANUAL. */
+        double manualRate (float x) const noexcept { return manualRateHits (blockRate[(size_t) manualBlockAt (blockAt.data(), x)]); }
+    };
     Drum kick, snare { false, 0, 0.7f, 0.5f, 0.25f, 1.0f, 1 };
     bool risersOn = true, sweepsOn = true;
     int riserKey = -1;            // -1 free, else 0 C .. 11 B
     int rollCurve = 0;
+    int rollMode = 0;             // 0 AUTO (RATE speeds it up), 1 MANUAL (the blocks on the timeline)
     float rollPitchSt = 0.0f, rollFilter = 0.4f;
 
     int filterType = 0, washType = 1;

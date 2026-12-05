@@ -39,16 +39,30 @@ private:
         float from = 0, to = 1;     // 0..1 of the build; an after-drop sweep sits past 1
         bool blue = false, afterDrop = false, muted = false;
         int drum = -1;
+        bool manual = false;        // a drum lane split into MANUAL rate blocks
         float act = 0;
         juce::Rectangle<float> rect;
     };
-    enum class Grab { none, move, start, end };
+    enum class Grab { none, move, start, end, boundary };   // boundary: the line between two MANUAL rate blocks
     std::vector<Lane> buildLanes();
     const Lane* laneAt (juce::Point<float> p, Grab& grab);
     float fractionAt (float x) const;
     float snapStep() const;
     void setElement (int element, float in, float out, int drop);   // drop: -1 leaves it, else 0/1
     juce::String rangeText (const Lane&) const;
+
+    // ---- the MANUAL drum roll's rate blocks
+    bool manualRoll() const;
+    std::array<float, kNumRollBlocks> blockStarts (int drum) const;   // 0..1 of the build; [0] is 0
+    int blockRate (int drum, int block) const;
+    int blockAtFraction (int drum, float f) const;
+    void setPlain (const std::string& id, float plain);
+    void gesture (const std::string& id, bool begin);
+    void blockGestures (int drum, bool begin);                         // every block start of one drum
+    void setBlockRate (int drum, int block, int rate);                  // one undoable change
+    void spreadBlocks (int drum);
+    void showBlockMenu (const Lane&, float f);
+    int laneBoundaryAt (const Lane&, juce::Point<float> p, std::vector<int>& all) const;
 
     std::vector<Lane> lanes;
     juce::Rectangle<float> lanesArea;
@@ -58,6 +72,14 @@ private:
     bool dragWasDrop = false;
     int hoverElement = -1;
     Grab hoverGrab = Grab::none;
+    std::vector<int> grabBoundaries;          // the block lines under the mouse (more than one when they sit together)
+    int dragBoundary = -1;                    // the block that starts at the line being dragged
+    std::vector<int> dragBoundaries;
+    std::array<float, kNumRollBlocks> dragAt {};
+    int hoverBoundary = -1;
+    // a single click on a block changes its rate, once it's clear it isn't the first half of a double-click
+    int pendingDrum = -1, pendingBlock = -1;
+    juce::uint32 pendingAt = 0;
     void paintMeters (juce::Graphics&, juce::Rectangle<float> r);
 
     Elv8AudioProcessor& proc;
