@@ -7,7 +7,7 @@
 #include "gui/PresetBar.h"
 #include "gui/AboutSplash.h"
 
-/** ELV8's window. Everything sits on a 1000 x 1008 board that scales with the window. */
+/** ELV8's window. Everything sits on a 1000 x 1048 board that scales with the window. */
 class Elv8AudioProcessorEditor final : public juce::AudioProcessorEditor, private juce::Timer, private elv8::ui::LearnHost
 {
 public:
@@ -16,7 +16,7 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
-    static constexpr int designW = 1000, designH = 1008;
+    static constexpr int designW = 1000, designH = 1048;
 
 private:
     class Board final : public juce::Component

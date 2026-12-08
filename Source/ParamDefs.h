@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cmath>
 
 namespace elv8
 {
@@ -103,7 +104,7 @@ struct ParamDef
     std::string unit;
     std::vector<std::string> choices;
     std::string tip;
-    int version = 1;     // the version a parameter arrived in (2 = ELV8 0.2, 3 = ELV8 0.3), so hosts keep automation in order
+    int version = 1;     // the version a parameter arrived in (2 = ELV8 0.2, 3 = ELV8 0.3, 5 = ELV8 0.5), so hosts keep automation in order
 };
 
 inline const std::vector<ParamDef>& paramDefs()
@@ -195,7 +196,7 @@ inline const std::vector<ParamDef>& paramDefs()
             F ("snare_tone", "Snare Tone", 0, 100, 50, "%", "SNARE TONE: darker to the left, brighter to the right.");
             C ("snare_rate", "Snare Rate", rates, 1, "SNARE RATE: how fast the snare starts and how fast it gets by the drop.");
             C ("roll_curve", "Roll Curve", { "Steps", "Smooth" }, 0, "ROLL: STEPS doubles the speed in time with your track. SMOOTH speeds up in one long rush.");
-            F ("roll_pitch", "Roll Pitch", 0, 12, 0, "st", "ROLL PITCH: how far the kick and snare rise in pitch by the drop.");
+            F ("roll_pitch", "Roll Pitch (old)", 0, 12, 0, "st", "ROLL PITCH: replaced in ELV8 0.5 by PITCH UP on the kick and the snare. Kept so older sets open as they were.");
             F ("roll_filter", "Roll Filter", 0, 100, 40, "%", "ROLL FILTER: starts the drums dark and opens them up into the drop. 0 keeps them bright all the way.");
         }
 
@@ -259,6 +260,18 @@ inline const std::vector<ParamDef>& paramDefs()
         }
         for (size_t k = first3; k < d.size(); ++k) d[k].version = 3;
 
+        // ---- added in 0.5: the kick and the snare climb in pitch with the risers, each on its own
+        const size_t first5 = d.size();
+        B ("kick_pitch_on", "Kick Pitch Up", false,
+           "PITCH UP: the kick climbs in pitch with the risers, on the build's CURVE, and peaks on the drop. Set how far with UP TO.");
+        I ("kick_pitch", "Kick Pitch Semitones", 0, 12, 5, "UP TO: how far the kick climbs by the drop, up to an octave (+12 semitones).");
+        B ("snare_pitch_on", "Snare Pitch Up", false,
+           "PITCH UP: the snare climbs in pitch with the risers, on the build's CURVE, and peaks on the drop. Set how far with UP TO.");
+        I ("snare_pitch", "Snare Pitch Semitones", 0, 12, 12, "UP TO: how far the snare climbs by the drop, up to an octave (+12 semitones).");
+        C ("pitch_steps", "Pitch Steps", { "Free", "In Tune" }, 1,
+           "PITCH STEPS: IN TUNE moves the drums up in whole semitones, so every hit sits on a note. FREE glides up smoothly.");
+        for (size_t k = first5; k < d.size(); ++k) d[k].version = 5;
+
         return d;
     }();
     return defs;
@@ -270,7 +283,7 @@ inline const ParamDef* findDef (const std::string& id)
     return nullptr;
 }
 
-/** Turns ELV8 0.1's START choices into 0.2's IN and OUT, for old sessions, presets and snapshots.
+/** Turns ELV8 0.1's START choices into 0.2's IN and OUT, and 0.4's ROLL PITCH into 0.5's PITCH UP, for old sessions, presets and snapshots.
     get(id, out) returns false when the id isn't there; set(id, value) writes the new value.
     0.1's FALL played a layer that started at 1/4 from the start of the fall to 3/4 of the way, so that's kept. */
 template <typename Get, typename Set>
@@ -295,6 +308,15 @@ inline void translateLegacyStarts (Get&& get, Set&& set)
     }
     convert ("kick_start", "kick_in", "kick_out", {});
     convert ("snare_start", "snare_in", "snare_out", {});
+
+    // 0.4's one ROLL PITCH knob becomes 0.5's PITCH UP on both drums, at the same amount and gliding as before
+    float rollPitch = 0.0f, dummy = 0.0f;
+    if (get ("roll_pitch", rollPitch) && rollPitch > 0.001f && ! get ("kick_pitch_on", dummy))
+    {
+        set ("kick_pitch_on", 1.0f);  set ("kick_pitch", std::round (rollPitch));
+        set ("snare_pitch_on", 1.0f); set ("snare_pitch", std::round (rollPitch));
+        set ("pitch_steps", 0.0f);
+    }
 }
 
 /** The parts RANDOMISE can change, each of which you can lock. */
@@ -312,7 +334,8 @@ inline const std::vector<std::string>& lockGroupParams (int g)
         { "impact", "tail", "impact_level" },
         {},   // the LFO's own lock, from 0.3 (it now goes with SWEEPS)
         { "kick_on", "kick_sound", "kick_level", "kick_tone", "kick_in", "kick_out", "kick_rate", "snare_on", "snare_sound", "snare_level",
-          "snare_tone", "snare_in", "snare_out", "snare_rate", "roll_curve", "roll_pitch", "roll_filter", "roll_mode",
+          "snare_tone", "snare_in", "snare_out", "snare_rate", "roll_curve", "roll_filter", "roll_mode",
+          "kick_pitch_on", "kick_pitch", "snare_pitch_on", "snare_pitch", "pitch_steps",
           "kick_rate1", "kick_rate2", "kick_rate3", "kick_rate4", "kick_at2", "kick_at3", "kick_at4",
           "snare_rate1", "snare_rate2", "snare_rate3", "snare_rate4", "snare_at2", "snare_at3", "snare_at4" },
     };

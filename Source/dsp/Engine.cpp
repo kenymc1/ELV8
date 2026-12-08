@@ -303,13 +303,20 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
         for (int k = 0; k < 2; ++k)
         {
             const auto& d = k == 0 ? p.kick : p.snare;
-            float u = 0.0f, eg = 1.0f;
+            float u = 0.0f, eg = 1.0f, pitchSt = 0.0f;
             double beat = 0.0;
             bool active = false;
             const bool manual = p.rollMode == 1;
             double manualRate = 0.0;
             if (d.on && span (d.in, d.out, u, eg))
             {
+                // PITCH UP climbs on the build's CURVE like the risers, peaking on the drop (a fall starts high and drops)
+                if (d.pitchOn && d.pitchSt > 0.0f)
+                {
+                    const float cu = buildCurve (p.curve, u);
+                    pitchSt = d.pitchSt * (fall ? 1.0f - cu : cu);
+                    if (p.pitchInTune) pitchSt = std::floor (pitchSt + 0.5f);
+                }
                 if (fall) u = 1.0f - u;      // a fall's roll slows down as it goes
                 // AUTO counts from where the drum comes in; MANUAL from the build's first bar, so its blocks sit on the song's grid
                 beat = manual ? ppq - startPpq : ppq - (startPpq + d.in * buildQ);
@@ -322,9 +329,13 @@ void Engine::process (juce::AudioBuffer<float>& buffer, const juce::AudioBuffer<
             if (gain <= 0.0f) { drums[(size_t) k].stop(); continue; }
             float a = 0.0f, b = 0.0f;
             const int before = drums[(size_t) k].hits;
-            drums[(size_t) k].process (k == 0, d.sound, d.tone, beat, u, d.rate, p.rollCurve == 1, p.rollPitchSt * u, active, clk, a, b,
+            drums[(size_t) k].process (k == 0, d.sound, d.tone, beat, u, d.rate, p.rollCurve == 1, pitchSt, active, clk, a, b,
                                        samples[(size_t) k], manual && active ? manualRate : 0.0);
-            if (drums[(size_t) k].hits != before) ++(k == 0 ? kickHits : snareHits);
+            if (drums[(size_t) k].hits != before)
+            {
+                ++(k == 0 ? kickHits : snareHits);
+                (k == 0 ? kickPitchNow : snarePitchNow).store (pitchSt);
+            }
             dl += gain * d.level * a; dr += gain * d.level * b;
             anyDrum = true;
         }

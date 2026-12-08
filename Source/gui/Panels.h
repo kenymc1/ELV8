@@ -117,8 +117,12 @@ private:
         Knob level, tone;
         ChoiceBox rate;
         juce::TextButton load { "LOAD" }, clear { "X" };
+        ParamToggle pitchOn;   // PITCH UP: climbs with the risers into the drop
+        LevelBar pitch;        // UP TO: how far, in semitones
         juce::String shownName, shownBars;
+        juce::String shownClimb;   // what the climb picture last drew
     };
+    void paintClimb (juce::Graphics&, juce::Rectangle<float> r, int which) const;
     void openChooser (int which);
     void loaded (int which, const juce::String& error);
     Elv8AudioProcessor& proc;
@@ -128,7 +132,8 @@ private:
     Strip kick, snare;
     ChoiceChips curve, mode;   // mode: AUTO or MANUAL
     bool shownManual = false;
-    Knob pitch, filter;
+    Knob filter;
+    ChoiceChips pitchSteps;    // FREE or IN TUNE
     LockButton lock;
     int kickSeen = 0, snareSeen = 0;
     float kickFlash = 0.0f, snareFlash = 0.0f;

@@ -47,13 +47,13 @@ inline const std::vector<FactoryPreset>& factoryPresets()
         v.push_back (make ("Main Stage", "EDM", "KICK + SNARE ROLL",
             { 13, 80, 0,   1, 60, 0,   9, 55, 2 }, { 2, 60, 0,   4, 60, 4,   0, 60, 0 },
             { { "impact", 4 }, { "kick_on", 1 }, { "kick_start", 0 }, { "kick_rate", 0 }, { "snare_on", 1 }, { "snare_start", 1 },
-              { "snare_rate", 1 }, { "roll_pitch", 5 } }));
+              { "snare_rate", 1 }, { "kick_pitch_on", 1 }, { "kick_pitch", 5 }, { "snare_pitch_on", 1 }, { "snare_pitch", 12 } }));
         v.push_back (make ("Snare Climb", "EDM", "CLASSIC 1/4 TO 1/16",
             { 2, 75, 0,   1, 55, 1,   0, 60, 0 }, { 1, 60, 0,   4, 55, 4,   0, 60, 0 },
-            { { "impact", 4 }, { "snare_on", 1 }, { "snare_start", 0 }, { "snare_rate", 0 }, { "roll_pitch", 4 }, { "roll_filter", 50 } }));
+            { { "impact", 4 }, { "snare_on", 1 }, { "snare_start", 0 }, { "snare_rate", 0 }, { "snare_pitch_on", 1 }, { "snare_pitch", 4 }, { "roll_filter", 50 } }));
         v.push_back (make ("Festival Lift", "EDM", "8 BARS, SNARE TO 1/32",
             { 2, 80, 0,   7, 60, 1,   13, 55, 2 }, { 2, 55, 0,   5, 50, 2,   4, 60, 4 },
-            { { "length", 3 }, { "impact", 4 }, { "snare_on", 1 }, { "snare_start", 0 }, { "snare_rate", 1 }, { "roll_pitch", 7 },
+            { { "length", 3 }, { "impact", 4 }, { "snare_on", 1 }, { "snare_start", 0 }, { "snare_rate", 1 }, { "snare_pitch_on", 1 }, { "snare_pitch", 7 }, { "kick_pitch_on", 1 }, { "kick_pitch", 7 },
               { "roll_filter", 60 }, { "kick_on", 1 }, { "kick_start", 2 }, { "kick_rate", 0 } }));
         v.push_back (make ("Big Room Roll", "EDM", "HARD KICK INTO THE DROP",
             { 9, 70, 0,   1, 60, 0,   0, 60, 0 }, { 1, 60, 0,   9, 60, 4,   0, 60, 0 },
@@ -81,7 +81,7 @@ inline const std::vector<FactoryPreset>& factoryPresets()
         v.push_back (make ("Trap Snare Rush", "TRAP", "1/8 TO 1/32 SNARES",
             { 12, 60, 0,   6, 60, 1,   0, 60, 0 }, { 9, 65, 4,   0, 60, 0,   0, 60, 0 },
             { { "length", 1 }, { "impact", 1 }, { "snare_on", 1 }, { "snare_sound", 2 }, { "snare_rate", 2 }, { "snare_start", 0 },
-              { "roll_pitch", 12 }, { "kick_on", 1 }, { "kick_sound", 1 }, { "kick_start", 2 }, { "kick_rate", 3 } }));
+              { "snare_pitch_on", 1 }, { "snare_pitch", 12 }, { "kick_pitch_on", 1 }, { "kick_pitch", 12 }, { "kick_on", 1 }, { "kick_sound", 1 }, { "kick_start", 2 }, { "kick_rate", 3 } }));
         v.push_back (make ("808 Lift", "TRAP", "DEEP KICK ROLL",
             { 6, 70, 0,   0, 60, 0,   0, 60, 0 }, { 9, 65, 4,   0, 60, 0,   0, 60, 0 },
             { { "impact", 1 }, { "kick_on", 1 }, { "kick_sound", 1 }, { "kick_rate", 0 }, { "kick_start", 1 } }));

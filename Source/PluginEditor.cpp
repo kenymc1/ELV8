@@ -36,8 +36,8 @@ Elv8AudioProcessorEditor::Elv8AudioProcessorEditor (Elv8AudioProcessor& p)
     risers.setBounds (16, 438, 312, 232);
     sweeps.setBounds (338, 438, 312, 232);
     motion.setBounds (660, 438, 324, 232);
-    drums.setBounds (16, 680, 968, 120);
-    controller.setBounds (16, 810, 968, 132);
+    drums.setBounds (16, 680, 968, 160);
+    controller.setBounds (16, 850, 968, 132);
     overlay.setBounds (0, 0, designW, designH);
 
     // the ELV8 logo opens About: the version, and how to use ELV8 with a MIDI controller
@@ -131,7 +131,7 @@ void Elv8AudioProcessorEditor::timerCallback()
         i = proc.isLearning() ? "MIDI LEARN is on: click a control, then turn a knob on your keyboard. Press MIDI again when you're done."
                               : "Play any key: risers, sweeps and the drum roll build up in that key and land on the drop. Drag their bars to set where each one plays.";
     if (t1 != tempoText || sync != tempoSync || sig != sigText) { tempoText = t1; tempoSync = sync; sigText = sig; board.repaint (680, 18, 130, 44); }
-    if (i != info) { info = i; board.repaint (16, 952, 968, 24); }
+    if (i != info) { info = i; board.repaint (16, 992, 968, 24); }
 
     // MIDI learn marks
     bool changed = proc.isLearning() != learning || proc.getLearnTarget() != learnTarget;
@@ -244,18 +244,18 @@ void Elv8AudioProcessorEditor::paintBoard (juce::Graphics& g)
 
     // info bar
     {
-        const juce::Rectangle<float> r (16.0f, 952.0f, 968.0f, 24.0f);
+        const juce::Rectangle<float> r (16.0f, 992.0f, 968.0f, 24.0f);
         g.setColour (col::panel);
         g.fillRoundedRectangle (r, 7.0f);
         g.setColour (col::edge);
         g.drawRoundedRectangle (r.reduced (0.5f), 7.0f, 1.0f);
         g.setColour (col::acc);
-        g.fillEllipse (28.0f, 961.0f, 6.0f, 6.0f);
+        g.fillEllipse (28.0f, 1001.0f, 6.0f, 6.0f);
         g.setColour (col::ink);
         g.setFont (LnF::inter (W::regular, 9.0f));
         g.drawFittedText (info, r.withTrimmedLeft (26.0f).withTrimmedRight (12.0f).toNearestInt(), juce::Justification::centredLeft, 1, 0.8f);
     }
 
-    drawCompanyLogo (g, 500.0f, 992.0f, 9.0f);
-    text (g, 984.0f, 987.0f, "v" JucePlugin_VersionString, col::muted, 7.0f, W::bold, 1, 1.6f);
+    drawCompanyLogo (g, 500.0f, 1032.0f, 9.0f);
+    text (g, 984.0f, 1027.0f, "v" JucePlugin_VersionString, col::muted, 7.0f, W::bold, 1, 1.6f);
 }

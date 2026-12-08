@@ -1,8 +1,8 @@
 ; Inno Setup script for ELV8 (Windows 10/11, 64-bit).
-; Build: iscc /DMyVersion=0.4.0 /DBuildDir=C:\path\to\build installer\windows\ELV8.iss
+; Build: iscc /DMyVersion=0.5.0 /DBuildDir=C:\path\to\build installer\windows\ELV8.iss
 
 #ifndef MyVersion
-  #define MyVersion "0.4.0"
+  #define MyVersion "0.5.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\build"

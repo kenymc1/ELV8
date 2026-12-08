@@ -433,8 +433,10 @@ void ImpactsPanel::paint (juce::Graphics& g)
 DrumsPanel::Strip::Strip (Elv8AudioProcessor& p, const std::string& n)
     : name (n), on (p.apvts, n + "_on", n == "kick" ? "KICK" : "SNARE"), sound (p.apvts, n + "_sound"),
       level (p.apvts, n + "_level", "LVL"), tone (p.apvts, n + "_tone", "TONE"),
-      rate (p.apvts, n + "_rate")
+      rate (p.apvts, n + "_rate"), pitchOn (p.apvts, n + "_pitch_on", juce::String::fromUTF8 ("PITCH \xe2\x86\x91")),
+      pitch (p.apvts, n + "_pitch")
 {
+    pitchOn.getProperties().set ("fontSize", 8.5f);
     on.getProperties().set ("fontSize", 10.0f);
     sound.setFontSize (8.0f);
     sound.gap = 3;
@@ -450,13 +452,13 @@ DrumsPanel::Strip::Strip (Elv8AudioProcessor& p, const std::string& n)
 
 DrumsPanel::DrumsPanel (Elv8AudioProcessor& p)
     : proc (p), kick (p, "kick"), snare (p, "snare"), curve (p.apvts, "roll_curve"), mode (p.apvts, "roll_mode", { "AUTO", "MANUAL" }),
-      pitch (p.apvts, "roll_pitch", "PITCH"), filter (p.apvts, "roll_filter", "FILTER"),
+      filter (p.apvts, "roll_filter", "FILTER"), pitchSteps (p.apvts, "pitch_steps", { "FREE", "IN TUNE" }),
       lock ([&p] { return p.isLocked (5); }, [&p] (bool b) { p.setLocked (5, b); })
 {
     for (int k = 0; k < 2; ++k)
     {
         auto* s = k == 0 ? &kick : &snare;
-        for (juce::Component* c : std::initializer_list<juce::Component*> { &s->on, &s->sound, &s->level, &s->tone, &s->rate, &s->load })
+        for (juce::Component* c : std::initializer_list<juce::Component*> { &s->on, &s->sound, &s->level, &s->tone, &s->rate, &s->load, &s->pitchOn, &s->pitch })
             addAndMakeVisible (c);
         addChildComponent (s->clear);
         s->load.onClick = [this, k] { openChooser (k); };
@@ -464,10 +466,12 @@ DrumsPanel::DrumsPanel (Elv8AudioProcessor& p)
     }
     curve.setFontSize (8.5f);
     curve.gap = 3;
-    for (auto* k : { &pitch, &filter }) { k->titleSize = 7.0f; k->valueSize = 8.0f; k->titleH = 11; k->valueH = 12; }
+    filter.titleSize = 7.0f; filter.valueSize = 8.0f; filter.titleH = 11; filter.valueH = 12;
     mode.setFontSize (8.5f);
     mode.gap = 3;
-    for (juce::Component* c : std::initializer_list<juce::Component*> { &curve, &mode, &pitch, &filter, &lock }) addAndMakeVisible (c);
+    pitchSteps.setFontSize (8.0f);
+    pitchSteps.gap = 3;
+    for (juce::Component* c : std::initializer_list<juce::Component*> { &curve, &mode, &filter, &pitchSteps, &lock }) addAndMakeVisible (c);
     update();
 }
 
@@ -483,12 +487,14 @@ void DrumsPanel::resized()
         s->rate.setBounds (x + 182, 80, 80, 20);
         s->level.setBounds (x + 294, 44, 40, 64);
         s->tone.setBounds (x + 336, 44, 40, 64);
+        s->pitchOn.setBounds (x + 8, 122, 66, 20);
+        s->pitch.setBounds (x + 118, 124, 124, 16);
         x += 394;
     }
     curve.setBounds (812, 50, 142, 18);
     mode.setBounds (764, 9, 134, 18);
-    pitch.setBounds (812, 72, 66, 42);
-    filter.setBounds (884, 72, 66, 42);
+    filter.setBounds (845, 72, 66, 42);
+    pitchSteps.setBounds (812, 128, 142, 18);
     lock.setBounds (940, 12, 14, 16);
 }
 
@@ -513,6 +519,18 @@ void DrumsPanel::update()
         }
     }
     if (messageTicks > 0 && --messageTicks == 0) { message.clear(); messageFor = -1; repaint(); }
+
+    // PITCH UP: the UP TO slider dims while it's off, and the little climb picture follows the settings
+    for (int k = 0; k < 2; ++k)
+    {
+        auto& s = k == 0 ? kick : snare;
+        const bool on = s.pitchOn.getToggleState();
+        s.pitch.setAlpha (on ? 1.0f : 0.35f);
+        const auto sig = juce::String ((int) on) + "/" + juce::String (juce::roundToInt (proc.getPlain (s.name + "_pitch"))) + "/"
+                       + juce::String (juce::roundToInt (proc.getPlain ("curve"))) + "/" + juce::String (juce::roundToInt (proc.getPlain ("pitch_steps"))) + "/"
+                       + juce::String (juce::roundToInt (proc.getPlain ("mode")));
+        if (sig != s.shownClimb) { s.shownClimb = sig; repaint (14 + 394 * k, 114, 384, 38); }
+    }
 
     // MANUAL: the rates live on the timeline, so RATE and STEPS/SMOOTH step aside
     const bool manual = proc.getPlain ("roll_mode") > 0.5f;
@@ -572,12 +590,12 @@ void DrumsPanel::paint (juce::Graphics& g)
     drawPanel (g, r);
     panelTitle (g, 14.0f, 14.0f, "DRUM ROLL", {}, 1);
     text (g, 132.0f, 15.0f, shownManual ? "a kick and a snare at the rates you set on the timeline, then stop dead on the drop"
-                                        : "a kick and a snare that speed up into the drop, then stop dead on it", col::muted, 8.5f, W::regular);
+                                        : "a kick and a snare that speed up and climb into the drop, then stop dead on it", col::muted, 8.5f, W::regular);
     smallLabel (g, 758.0f, 16.0f, "SPEED", 1);
     float x = 14.0f;
     for (int k = 0; k < 2; ++k)
     {
-        const juce::Rectangle<float> sr (x, 40.0f, 384.0f, 72.0f);
+        const juce::Rectangle<float> sr (x, 40.0f, 384.0f, 112.0f);
         g.setColour (col::panel2);
         g.fillRoundedRectangle (sr, 7.0f);
         g.setColour (col::edge);
@@ -608,15 +626,51 @@ void DrumsPanel::paint (juce::Graphics& g)
             g.setColour (col::acc);
             g.drawRoundedRectangle (sr.reduced (1.0f), 7.0f, 1.6f);
         }
+        // PITCH UP: how far it climbs, and a little picture of the hits stepping up the build's curve
+        {
+            g.setColour (col::edge);
+            g.fillRect (x + 8.0f, 114.0f, 368.0f, 1.0f);
+            const auto& s = k == 0 ? kick : snare;
+            const bool on = s.pitchOn.getToggleState();
+            smallLabel (g, x + 84.0f, 129.0f, "UP TO");
+            const int amt = juce::roundToInt (proc.getPlain (s.name + "_pitch"));
+            text (g, x + 250.0f, 127.0f, "+" + juce::String (amt) + " st", on ? col::acc : col::faint, 9.0f, W::extraBold);
+            paintClimb (g, { x + 300.0f, 119.0f, 74.0f, 27.0f }, k);
+        }
         // a light that flashes on every hit
         const float fl = k == 0 ? kickFlash : snareFlash;
         g.setColour (col::track.interpolatedWith (col::hi, fl));
         g.fillEllipse (x + 270.0f, 86.0f, 8.0f, 8.0f);
         x += 394.0f;
     }
-    const juce::Rectangle<float> rr (802.0f, 40.0f, 152.0f, 72.0f);
     smallLabel (g, 812.0f, 30.0f, "THE ROLL");
-    juce::ignoreUnused (rr);
+    smallLabel (g, 812.0f, 120.0f, "PITCH STEPS");
+}
+
+void DrumsPanel::paintClimb (juce::Graphics& g, juce::Rectangle<float> r, int which) const
+{
+    const auto& s = which == 0 ? kick : snare;
+    const bool on = s.pitchOn.getToggleState();
+    const int amt = juce::roundToInt (proc.getPlain (s.name + "_pitch"));
+    const int cv = juce::roundToInt (proc.getPlain ("curve"));
+    const bool inTune = proc.getPlain ("pitch_steps") > 0.5f, fall = proc.getPlain ("mode") > 0.5f;
+    g.setColour (col::track.withAlpha (0.5f));
+    g.fillRoundedRectangle (r, 4.0f);
+    // the hits, one bar each, rising (or falling, in a FALL) on the build's curve; flat when PITCH UP is off
+    const int hits = 12;
+    const float bw = (r.getWidth() - 8.0f) / (float) hits;
+    for (int i = 0; i < hits; ++i)
+    {
+        const float t = ((float) i + 0.5f) / (float) hits;
+        const float cu = buildCurve (cv, t);
+        float st = on ? (float) amt * (fall ? 1.0f - cu : cu) : 0.0f;
+        if (inTune) st = std::floor (st + 0.5f);
+        const float v = amt > 0 ? st / 12.0f : 0.0f;
+        const float h = 3.0f + (r.getHeight() - 8.0f) * v;
+        const juce::Rectangle<float> b (r.getX() + 4.0f + bw * (float) i + 1.0f, r.getBottom() - 4.0f - h, bw - 2.0f, h);
+        g.setColour (on ? col::acc.withAlpha (0.45f + 0.55f * (float) (i + 1) / (float) hits) : col::faint.withAlpha (0.5f));
+        g.fillRoundedRectangle (b, 1.0f);
+    }
 }
 
 // ============================================================================ ControllerPanel (FX)

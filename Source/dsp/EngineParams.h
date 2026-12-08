@@ -38,6 +38,7 @@ struct EngineParams
     struct Drum
     {
         bool on = false; int sound = 0; float level = 0.75f, tone = 0.5f; float in = 0.0f, out = 1.0f; int rate = 0;
+        bool pitchOn = false; float pitchSt = 0.0f;   // PITCH UP: climbs this many semitones by the drop, on the build's CURVE
         // MANUAL roll: each block's rate (0 1/4 .. 3 1/32) and where it starts, 0..1 of the build (block[0] start is unused)
         std::array<int, kNumRollBlocks> blockRate { 0, 1, 2, 3 };
         std::array<float, kNumRollBlocks> blockAt { 0.0f, 0.5f, 0.75f, 0.875f };
@@ -49,7 +50,8 @@ struct EngineParams
     int riserKey = -1;            // -1 free, else 0 C .. 11 B
     int rollCurve = 0;
     int rollMode = 0;             // 0 AUTO (RATE speeds it up), 1 MANUAL (the blocks on the timeline)
-    float rollPitchSt = 0.0f, rollFilter = 0.4f;
+    float rollFilter = 0.4f;
+    bool pitchInTune = true;      // PITCH STEPS: whole semitones (IN TUNE) or a smooth glide (FREE)
 
     int filterType = 0, washType = 1;
     bool tails = true;

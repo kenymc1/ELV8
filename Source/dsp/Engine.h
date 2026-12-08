@@ -29,6 +29,7 @@ public:
     std::atomic<int> fireCount { 0 };                   // goes up every time something fires GO
     std::atomic<float> riserActivity[kNumLayers] {}, sweepActivity[kNumLayers] {};
     std::atomic<int> kickHits { 0 }, snareHits { 0 };     // go up on every drum hit, for the screen
+    std::atomic<float> kickPitchNow { 0.0f }, snarePitchNow { 0.0f };   // the PITCH UP, in semitones, of the latest kick and snare hit
     std::atomic<float> sidechainDb { -100.0f };
     std::atomic<float> bpm { 120.0f };
     std::atomic<int> sigNum { 4 }, sigDen { 4 };

@@ -126,6 +126,7 @@ EngineParams Elv8AudioProcessor::readParams() const
         EngineParams::Drum d;
         d.on = b (n + "_on"); d.sound = i (n + "_sound"); d.level = v (n + "_level") * 0.01f; d.tone = v (n + "_tone") * 0.01f;
         d.in = v (n + "_in") * 0.01f; d.out = v (n + "_out") * 0.01f; d.rate = i (n + "_rate");
+        d.pitchOn = b (n + "_pitch_on"); d.pitchSt = v (n + "_pitch");
         const int k = n == "kick" ? 0 : 1;
         for (int bl = 0; bl < kNumRollBlocks; ++bl)
         {
@@ -135,7 +136,7 @@ EngineParams Elv8AudioProcessor::readParams() const
         return d;
     };
     e.kick = drum ("kick"); e.snare = drum ("snare");
-    e.rollCurve = i ("roll_curve"); e.rollMode = i ("roll_mode"); e.rollPitchSt = v ("roll_pitch"); e.rollFilter = v ("roll_filter") * 0.01f;
+    e.rollCurve = i ("roll_curve"); e.rollMode = i ("roll_mode"); e.pitchInTune = i ("pitch_steps") == 1; e.rollFilter = v ("roll_filter") * 0.01f;
     e.tails = false;
     e.lfoRate = i ("lfo_rate"); e.lfoShape = i ("lfo_shape"); e.lfoGrows = b ("lfo_grows");
     e.inGainDb = 0.0f; e.outGainDb = v ("out_gain");
@@ -671,7 +672,10 @@ void Elv8AudioProcessor::randomise()
         v.push_back ({ "snare_on", r.nextFloat() < 0.6f ? 1.0f : 0.0f }); v.push_back ({ "snare_sound", snareSample ? 4.0f : pick (4) });
         v.push_back ({ "snare_level", uni (55, 80) }); v.push_back ({ "snare_tone", uni (25, 75) });
         v.push_back ({ "snare_in", 25.0f * pick (3) }); v.push_back ({ "snare_out", 100.0f }); v.push_back ({ "snare_rate", pick (4) });
-        v.push_back ({ "roll_curve", pick (2) }); v.push_back ({ "roll_pitch", r.nextFloat() < 0.5f ? (float) r.nextInt (13) : 0.0f });
+        v.push_back ({ "roll_curve", pick (2) });
+        v.push_back ({ "kick_pitch_on", r.nextFloat() < 0.35f ? 1.0f : 0.0f }); v.push_back ({ "kick_pitch", (float) (2 + r.nextInt (6)) });
+        v.push_back ({ "snare_pitch_on", r.nextFloat() < 0.5f ? 1.0f : 0.0f }); v.push_back ({ "snare_pitch", (float) (5 + r.nextInt (8)) });
+        v.push_back ({ "pitch_steps", r.nextFloat() < 0.75f ? 1.0f : 0.0f });
         v.push_back ({ "roll_filter", uni (0, 70) });
         // AUTO or MANUAL stays as you set it; MANUAL's blocks get a fresh pattern that still speeds up into the drop
         for (int k = 0; k < 2; ++k)

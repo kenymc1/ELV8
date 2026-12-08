@@ -698,6 +698,35 @@ void Display::paintLanes (juce::Graphics& g, juce::Rectangle<float> r)
                 beat += 1.0 / DrumVoice::rateAt (rate, smooth, u);
             }
         }
+        if (l.drum >= 0 && ! l.muted)
+        {
+            // PITCH UP: a line that climbs with the build's CURVE, and how far it goes by the drop
+            const std::string n = l.drum == 0 ? "kick" : "snare";
+            const int amt = (int) std::lround (proc.getPlain (n + "_pitch"));
+            if (proc.getPlain (n + "_pitch_on") > 0.5f && amt > 0)
+            {
+                const int cv = (int) std::lround (proc.getPlain ("curve"));
+                const bool inTune = proc.getPlain ("pitch_steps") > 0.5f;
+                juce::Path climb;
+                const float bottom = lr.getBottom() - 1.5f, top = lr.getY() + 1.5f;
+                const int steps = 48;
+                for (int i = 0; i <= steps; ++i)
+                {
+                    const float t = (float) i / (float) steps;
+                    const float cu = buildCurve (cv, t);
+                    float st = (float) amt * (fall ? 1.0f - cu : cu);
+                    if (inTune) st = std::floor (st + 0.5f);
+                    const juce::Point<float> pt (lr.getX() + lr.getWidth() * t, bottom - (bottom - top) * st / (float) amt);
+                    if (i == 0) climb.startNewSubPath (pt); else climb.lineTo (pt);
+                }
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.strokePath (climb, juce::PathStrokeType (1.2f));
+                const auto t = "+" + juce::String (amt) + " st";
+                const float tw = juce::GlyphArrangement::getStringWidth (LnF::inter (W::extraBold, 7.0f, 0.4f), t);
+                const float tx = lr.getRight() + 5.0f + tw < r.getRight() ? lr.getRight() + 5.0f : lr.getRight() - tw - 6.0f;
+                text (g, tx, lr.getY() + h * 0.5f - 4.5f, t, col::acc, 7.0f, W::extraBold, -1, 0.4f);
+            }
+        }
         const auto label = l.muted ? l.name + "  OFF" : l.name;
         text (g, lr.getX() + 6.0f, lr.getY() + h * 0.5f - (l.manual ? 6.0f : 4.5f), label, l.muted ? col::ink.withAlpha (0.6f) : col::onInk, 7.0f, W::extraBold, -1, 0.6f);
         if (active)

@@ -2,7 +2,7 @@
 
 **Build to the drop.** ELV8 by McEastlandAudio is an instrument that plays risers, sweeps and a drum roll from your keys, locks it all to your song, and lands every build right on the bar.
 
-![ELV8 0.4.0](docs/screenshots/elv8-0.4.0.png)
+![ELV8 0.5.0](docs/screenshots/elv8-0.5.0.png)
 
 ![ELV8's MANUAL drum roll: kick and snare split into 1/4, 1/8, 1/16 and 1/32 blocks on the timeline](docs/screenshots/elv8-manual-roll.png)
 
@@ -14,7 +14,8 @@
 - **LFO (in SWEEPS):** a tempo-synced wobble on the sweeps, 1/4 to 1/32, in Sine, Square or Saw. **DEPTH**, and **GROWS** to make it swell into the drop. Its RATE also sets the speed of the FX row's WOBBLE.
 - **THE EVENT WINDOW:** every riser, sweep and drum has its own bar under the curve. Drag a bar to slide it, drag either end to change where it comes in and stops, hold Shift for fine moves, and double-click to fill the whole build. A riser rises over its own bar, so a short one rises faster.
 - **IMPACTS:** Sub Boom, Crash, Glitch or Big Hit on the drop, with **LEVEL** and **TAIL**, which lets the risers ring on.
-- **DRUM ROLL:** a kick and a snare that speed up with your song, from 1/4 notes to 1/32, and cut clean on the drop. Four sounds each, with level, tone and rate, or **SAMPLE** to play your own: press **LOAD** or drop a WAV, AIFF, FLAC, OGG or MP3 on the kick or snare side (up to 4 seconds). It's saved inside your set, and **X** takes it out again. **THE ROLL** sets STEPS or SMOOTH, a pitch rise and a filter that opens.
+- **DRUM ROLL:** a kick and a snare that speed up with your song, from 1/4 notes to 1/32, and cut clean on the drop. Four sounds each, with level, tone and rate, or **SAMPLE** to play your own: press **LOAD** or drop a WAV, AIFF, FLAC, OGG or MP3 on the kick or snare side (up to 4 seconds). It's saved inside your set, and **X** takes it out again. **THE ROLL** sets STEPS or SMOOTH and a filter that opens.
+- **PITCH UP (new in 0.5):** the kick and the snare can each climb in pitch with the risers. Switch on **PITCH ↑** under a drum and set **UP TO**, from +1 to +12 semitones (an octave). The drum climbs on the build's **CURVE**, the same as the risers, and peaks right on the drop; in a FALL it starts high and drops away. It works on your own samples too. **PITCH STEPS** in THE ROLL picks **IN TUNE** (whole semitones, so every hit sits on a note) or **FREE** (a smooth glide). The timeline shows each drum's climb and how far it goes. Sets and presets from 0.4 with the old ROLL PITCH knob open with PITCH UP on both drums at the same amount, gliding.
 - **MANUAL DRUM ROLL (new in 0.3):** set **SPEED** to **MANUAL** in the drum roll panel and you set the roll yourself, right on the timeline. The KICK and SNARE bars each split into four rate blocks, 1/4, 1/8, 1/16 and 1/32 to start with:
   - **Click a block** to change its rate: 1/4, 1/8, 1/16, 1/32, then back to 1/4. Right-click for the list, to spread the blocks evenly over the bar, or to go back to AUTO.
   - **Drag the line between two blocks** to set where the next rate takes over. Lines snap to the beat; hold Shift for fine moves. While you drag, it shows the rate and the bar it starts on.

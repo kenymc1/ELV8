@@ -576,12 +576,111 @@ int main()
         for (double rate : { 44100.0, 96000.0 })
         {
             Engine e;
-            EngineParams p; p.kick.on = true; p.snare.on = true; p.rollPitchSt = 7.0f; p.rollFilter = 1.0f;
+            EngineParams p; p.kick.on = true; p.snare.on = true; p.rollFilter = 1.0f;
+            p.kick.pitchOn = p.snare.pitchOn = true; p.kick.pitchSt = 5.0f; p.snare.pitchSt = 12.0f;
             Run run; run.sr = rate;
             auto in = makeLoop (rate, 10.0);
             auto out = render (e, in, p, run, goAt (0, 512));
             CHECK (allFinite (out) && e.dropCount.load() == 1 && e.kickHits.load() > 20 && e.snareHits.load() > 20,
                    "%.0f Hz: kick and snare roll with the whole build (%d / %d hits)", rate, e.kickHits.load(), e.snareHits.load());
+        }
+    }
+
+    std::printf ("PITCH UP: the kick and snare climb with the risers\n");
+    {
+        juce::AudioBuffer<float> silence (2, (int) (sr * 10.0));
+        silence.clear();   // 4 bars at 120 bpm: the drop at 8 s
+        const int dropAt = (int) (sr * 8.0);
+        // plays one drum and records the pitch of every hit
+        auto climb = [&] (EngineParams p, int which, std::vector<float>& pitches)
+        {
+            Engine e;
+            int prev = 0;
+            auto out = render (e, silence, p, Run(), [&] (BlockCtx& c)
+            {
+                goAt (0, 512) (c);
+                const int h = which == 0 ? e.kickHits.load() : e.snareHits.load();
+                if (h != prev) pitches.push_back (which == 0 ? e.kickPitchNow.load() : e.snarePitchNow.load());
+                prev = h;
+            });
+            return out;
+        };
+        auto base = quiet(); base.kick.on = true; base.kick.in = 0.0f; base.snare.on = true; base.snare.in = 0.0f;
+        {
+            // switched off, the amount does nothing: exactly as 0.4 played it
+            auto a = base; auto b = base; b.kick.pitchSt = 12.0f; b.snare.pitchSt = 12.0f;
+            auto c = base; c.kick.pitchOn = true; c.kick.pitchSt = 0.0f;
+            Engine e1, e2, e3;
+            auto o1 = render (e1, silence, a, Run(), goAt (0, 512));
+            auto o2 = render (e2, silence, b, Run(), goAt (0, 512));
+            auto o3 = render (e3, silence, c, Run(), goAt (0, 512));
+            CHECK (maxDiff (o1, o2) == 0.0f && maxDiff (o1, o3) == 0.0f && rms (o1, 0, dropAt) > 1.0e-3f,
+                   "PITCH UP off (or on at +0) plays exactly as before");
+        }
+        {
+            auto p = base; p.kick.pitchOn = true; p.kick.pitchSt = 5.0f; p.pitchInTune = true; p.curve = 0;
+            std::vector<float> k;
+            auto out = climb (p, 0, k);
+            bool up = true, whole = true;
+            for (size_t i = 1; i < k.size(); ++i) up = up && k[i] >= k[i - 1];
+            for (float v : k) whole = whole && v == std::floor (v);
+            CHECK (k.size() > 20 && k.front() <= 0.5f && k.back() >= 4.0f && k.back() <= 5.0f && up,
+                   "the kick climbs from its own pitch to +5 by the drop and never goes back down (%.1f to %.1f over %d hits)",
+                   k.empty() ? 0.0f : k.front(), k.empty() ? 0.0f : k.back(), (int) k.size());
+            CHECK (whole, "IN TUNE: every hit sits on a whole semitone");
+            CHECK (allFinite (out) && rms (out, dropAt + (int) (sr * 0.05), out.getNumSamples()) == 0.0f, "it still stops dead on the drop");
+            Engine e0;
+            auto flat = render (e0, silence, base, Run(), goAt (0, 512));
+            CHECK (maxDiff (out, flat, (int) (sr * 6.0), dropAt) > 0.05f, "it sounds different from a roll with no pitch");
+        }
+        {
+            auto p = base; p.snare.pitchOn = true; p.snare.pitchSt = 12.0f; p.pitchInTune = false; p.curve = 0;
+            std::vector<float> s1;
+            climb (p, 1, s1);
+            int between = 0;
+            for (float v : s1) if (v != std::floor (v)) ++between;
+            CHECK (between > 5 && ! s1.empty() && s1.back() > 11.0f, "FREE: the snare glides up between the notes, to +12 by the drop (%d hits between notes)", between);
+        }
+        {
+            // it follows the build's CURVE: EXP holds back, then rushes up at the end
+            auto lin = base; lin.kick.pitchOn = true; lin.kick.pitchSt = 12.0f; lin.pitchInTune = false; lin.curve = 0;
+            auto ex = lin; ex.curve = 1;
+            std::vector<float> a, b;
+            climb (lin, 0, a); climb (ex, 0, b);
+            const size_t mid = std::min (a.size(), b.size()) / 3;
+            CHECK (mid > 2 && b[mid] < a[mid] - 1.0f && std::abs (b.back() - a.back()) < 1.0f,
+                   "it follows the build's CURVE: EXP is lower part way in (%.1f vs %.1f) and peaks at the same place", mid > 2 ? b[mid] : 0.0f, mid > 2 ? a[mid] : 0.0f);
+        }
+        {
+            // FALL: starts high and drops away
+            auto p = base; p.mode = 1; p.kick.pitchOn = true; p.kick.pitchSt = 7.0f; p.pitchInTune = true;
+            std::vector<float> k;
+            auto out = climb (p, 0, k);
+            bool down = true;
+            for (size_t i = 1; i < k.size(); ++i) down = down && k[i] <= k[i - 1];
+            CHECK (allFinite (out) && k.size() > 5 && k.front() >= 6.0f && k.back() <= 1.0f && down,
+                   "FALL: the kick starts at +7 and drops back down (%.1f to %.1f)", k.empty() ? 0.0f : k.front(), k.empty() ? 0.0f : k.back());
+        }
+        {
+            // a drum that comes in late climbs over its own bar, peaking on the drop
+            auto p = base; p.snare.in = 0.5f; p.snare.pitchOn = true; p.snare.pitchSt = 12.0f; p.pitchInTune = true; p.curve = 0;
+            std::vector<float> s1;
+            climb (p, 1, s1);
+            CHECK (! s1.empty() && s1.front() <= 1.0f && s1.back() >= 11.0f, "a snare that comes in halfway climbs over its own bar (%.0f to %.0f)",
+                   s1.empty() ? 0.0f : s1.front(), s1.empty() ? 0.0f : s1.back());
+        }
+        {
+            // your own samples climb too (the sample plays faster)
+            DrumSample::Ptr smp (new DrumSample());
+            smp->rate = 48000.0; smp->audio.setSize (1, 4800);
+            for (int i = 0; i < 4800; ++i) smp->audio.setSample (0, i, 0.8f * std::sin (kTwoPi * 100.0f * (float) i / 48000.0f) * std::exp (-(float) i / 2000.0f));
+            auto p = base; p.snare.on = false; p.kick.sound = 4; p.kick.pitchOn = true; p.kick.pitchSt = 12.0f;
+            Engine e1, e2;
+            e1.setSamples (smp.get(), nullptr); e2.setSamples (smp.get(), nullptr);
+            auto q = p; q.kick.pitchOn = false;
+            auto a = render (e1, silence, p, Run(), goAt (0, 512));
+            auto b = render (e2, silence, q, Run(), goAt (0, 512));
+            CHECK (allFinite (a) && maxDiff (a, b, (int) (sr * 6.0), dropAt) > 0.05f, "a loaded kick climbs in pitch too");
         }
     }
 
@@ -838,6 +937,22 @@ int main()
         CHECK (f["riser2_in"] == 0.0f && f["riser2_out"] == 75.0f, "a FALL sounds the same as it did: a 1/4 layer falls from the start to 3/4");
         auto keep = run ({ { "riser1_start", 2 }, { "riser1_in", 10 } });
         CHECK (keep["riser1_in"] == 10.0f, "a session that already has IN and OUT is left alone");
+    }
+    std::printf ("Opening sets and presets from ELV8 0.4: ROLL PITCH becomes PITCH UP\n");
+    {
+        auto run = [] (std::map<std::string, float> m)
+        {
+            translateLegacyStarts ([&m] (const std::string& id, float& out) { auto it = m.find (id); if (it == m.end()) return false; out = it->second; return true; },
+                                   [&m] (const std::string& id, float v) { m[id] = v; });
+            return m;
+        };
+        auto m = run ({ { "roll_pitch", 7 }, { "kick_in", 0 } });
+        CHECK (m["kick_pitch_on"] == 1.0f && m["snare_pitch_on"] == 1.0f && m["kick_pitch"] == 7.0f && m["snare_pitch"] == 7.0f && m["pitch_steps"] == 0.0f,
+               "ROLL PITCH 7 opens as PITCH UP +7 on both drums, gliding as before");
+        auto none = run ({ { "roll_pitch", 0 }, { "kick_in", 0 } });
+        CHECK (none.count ("kick_pitch_on") == 0 && none.count ("snare_pitch_on") == 0, "ROLL PITCH at 0 leaves PITCH UP off");
+        auto newer = run ({ { "roll_pitch", 7 }, { "kick_pitch_on", 0 }, { "kick_pitch", 3 } });
+        CHECK (newer["kick_pitch_on"] == 0.0f && newer["kick_pitch"] == 3.0f && newer.count ("snare_pitch_on") == 0, "a 0.5 set is left alone");
     }
     std::printf ("\n%d checks, %d failed\n", checks, failures);
     return failures == 0 ? 0 : 1;

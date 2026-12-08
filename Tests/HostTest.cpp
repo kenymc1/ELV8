@@ -302,6 +302,45 @@ int main (int argc, char** argv)
                 applyState (*inst, {});
             }
 
+            // a set saved with ELV8 0.4: its one ROLL PITCH knob opens as PITCH UP on the kick and the snare
+            if (sr == 48000.0)
+            {
+                auto open04 = [&] (float rollPitch)
+                {
+                    applyState (*inst, {});
+                    juce::MemoryBlock s0; inst->getStateInformation (s0);
+                    auto ws = unwrap (s0);
+                    if (ws.plugin == nullptr) return;
+                    juce::Array<juce::XmlElement*> gone;
+                    for (auto* e : ws.plugin->getChildIterator())
+                        if (e->hasTagName ("PARAM"))
+                        {
+                            const auto id = e->getStringAttribute ("id");
+                            if (id == "roll_pitch") e->setAttribute ("value", rollPitch);
+                            if (id.contains ("_pitch") || id == "pitch_steps") if (id != "roll_pitch") gone.add (e);
+                        }
+                    for (auto* e : gone) ws.plugin->removeChildElement (e, true);
+                    auto s1 = rewrap (ws);
+                    inst->setStateInformation (s1.getData(), (int) s1.getSize());
+                    pump (20);
+                };
+                auto byName = [&] (const juce::String& n) -> juce::AudioProcessorParameter*
+                { for (auto* p : params) if (p->getName (64) == n) return p; return nullptr; };
+                auto* kOn = byName ("Kick Pitch Up"); auto* sOn = byName ("Snare Pitch Up");
+                auto* kAmt = byName ("Kick Pitch Semitones"); auto* steps = byName ("Pitch Steps");
+                CHECK (kOn != nullptr && sOn != nullptr && kAmt != nullptr && steps != nullptr, "the PITCH UP controls are there for the host to automate");
+                if (kOn != nullptr && sOn != nullptr && kAmt != nullptr && steps != nullptr)
+                {
+                    open04 (7.0f);
+                    CHECK (kOn->getValue() > 0.5f && sOn->getValue() > 0.5f && kAmt->getCurrentValueAsText() == "7" && steps->getCurrentValueAsText() == "Free",
+                           "a 0.4 set with ROLL PITCH 7 opens with PITCH UP +7 on both drums, gliding (%s, %s)",
+                           kAmt->getCurrentValueAsText().toRawUTF8(), steps->getCurrentValueAsText().toRawUTF8());
+                    open04 (0.0f);
+                    CHECK (kOn->getValue() < 0.5f && sOn->getValue() < 0.5f, "a 0.4 set with no ROLL PITCH opens with PITCH UP off, as it played");
+                    applyState (*inst, {});
+                }
+            }
+
             // state round trip (what a DAW saves in a set)
             for (auto* p : params)
                 if (p->isAutomatable() && p != go)
@@ -491,16 +530,16 @@ int main (int argc, char** argv)
 
             // editor opens, resizes and closes while audio runs
             std::unique_ptr<juce::AudioProcessorEditor> ed (inst->createEditorIfNeeded());
-            CHECK (ed != nullptr && std::abs (ed->getWidth() - 900) <= 2 && std::abs (ed->getHeight() - 907) <= 2, "editor opens at 900 x 907 (%d x %d)",
+            CHECK (ed != nullptr && std::abs (ed->getWidth() - 900) <= 2 && std::abs (ed->getHeight() - 943) <= 2, "editor opens at 900 x 943 (%d x %d)",
                    ed ? ed->getWidth() : 0, ed ? ed->getHeight() : 0);
             if (ed)
             {
                 Head head; inst->setPlayHead (&head);
                 play (*inst, sr, 512, 3.0, true, nullptr, 0.0, &head, [&] (int k, juce::MidiBuffer&)
                 { if (k == 3) pressGo (go); if (k == 8) releaseGo (go); if (k % 4 == 0) pump (10); });
-                ed->setSize (700, 706); pump (200);
-                CHECK (std::abs (ed->getHeight() - 706) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
-                ed->setSize (1500, 1512); pump (200);
+                ed->setSize (700, 734); pump (200);
+                CHECK (std::abs (ed->getHeight() - 734) <= 3, "editor scales down and keeps its shape (%d x %d)", ed->getWidth(), ed->getHeight());
+                ed->setSize (1500, 1572); pump (200);
                 inst->setPlayHead (nullptr);
                 ed.reset();
             }
