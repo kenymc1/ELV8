@@ -101,6 +101,10 @@ if(ELV8_BUILD_TESTS)
     target_compile_definitions(Elv8DspTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_STANDALONE_APPLICATION=1)
     target_link_libraries(Elv8DspTests PRIVATE juce::juce_audio_basics juce::juce_dsp
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    # the sound tests keep many engines on main's stack; Windows only gives a program 1 MB of stack unless asked
+    if(MSVC)
+        target_link_options(Elv8DspTests PRIVATE /STACK:16777216)
+    endif()
     add_test(NAME Elv8DspTests COMMAND Elv8DspTests)
 
     if(ELV8_BUILD_PLUGIN)
